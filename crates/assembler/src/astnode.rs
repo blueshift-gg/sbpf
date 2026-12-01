@@ -4,7 +4,7 @@ use {
     std::ops::Range,
 };
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ASTNode {
     // only present in AST
     Directive {
@@ -37,14 +37,14 @@ pub enum ASTNode {
     },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Directive {
     pub name: String,
     pub args: Vec<Token>,
     pub span: Range<usize>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct GlobalDecl {
     pub entry_label: String,
     pub span: Range<usize>,
@@ -56,7 +56,7 @@ impl GlobalDecl {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EquDecl {
     pub name: String,
     pub value: Token,
@@ -75,24 +75,24 @@ impl EquDecl {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ExternDecl {
     pub args: Vec<Token>,
     pub span: Range<usize>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RodataDecl {
     pub span: Range<usize>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Label {
     pub name: String,
     pub span: Range<usize>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ROData {
     pub name: String,
     pub args: Vec<Token>,
