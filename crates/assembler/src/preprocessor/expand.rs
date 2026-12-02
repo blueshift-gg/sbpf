@@ -660,21 +660,25 @@ mod tests {
         },
     };
 
-    // Expands macros in `src` and parses it the way the assembler does, and
-    // returns the code and data section nodes with their spans cleared.
-    fn expand_and_collect(src: &str) -> Vec<ASTNode> {
+    /// Expands and parses `src`, parses `expected` without expansion,
+    /// and clears spans from both sets of nodes.
+    fn expand_and_parse(src: &str, expected: &str) -> (Vec<ASTNode>, Vec<ASTNode>) {
         let expanded = preprocess(src, "test.s", None)
             .unwrap_or_else(|failure| panic!("preprocess failed: {:?}", failure.errors))
             .expanded_source;
-        let layout = parse(&expanded, SbpfArch::default()).unwrap();
+        (nodes(&expanded), nodes(expected))
+    }
 
+    // Create AST nodes and clear their spans.
+    fn nodes(program: &str) -> Vec<ASTNode> {
+        let layout = parse(program, SbpfArch::default()).unwrap();
         let mut nodes = layout.code_section.get_nodes().clone();
         nodes.extend(layout.data_section.get_nodes().iter().cloned());
         nodes.iter_mut().for_each(strip_spans);
         nodes
     }
 
-    // The same node can get a different span in each program and `==` would fail. Clear them. 
+    // The same node can get a different span in each program and `==` would fail. Clear them.
     fn strip_spans(node: &mut ASTNode) {
         match node {
             ASTNode::Directive { directive } => {
@@ -776,8 +780,7 @@ mod tests {
 
         let expected_program = "mov64 r0, 0";
 
-        let result = expand_and_collect(src_code);
-        let expected = expand_and_collect(expected_program);
+        let (result, expected) = expand_and_parse(src_code, expected_program);
 
         assert_eq!(result, expected);
     }
@@ -793,8 +796,7 @@ mod tests {
 
         let expected_program = "start: mov64 r0, 5";
 
-        let result = expand_and_collect(src_code);
-        let expected = expand_and_collect(expected_program);
+        let (result, expected) = expand_and_parse(src_code, expected_program);
 
         assert_eq!(result, expected);
     }
@@ -819,8 +821,7 @@ mod tests {
 
         let expected_program = "mov64 r1, r2";
 
-        let result = expand_and_collect(src_code);
-        let expected = expand_and_collect(expected_program);
+        let (result, expected) = expand_and_parse(src_code, expected_program);
 
         assert_eq!(result, expected);
     }
@@ -840,8 +841,7 @@ mod tests {
                 mov64 r2, 42
             ";
 
-        let result = expand_and_collect(src_code);
-        let expected = expand_and_collect(expected_program);
+        let (result, expected) = expand_and_parse(src_code, expected_program);
 
         assert_eq!(result, expected);
     }
@@ -856,7 +856,11 @@ mod tests {
             LOOP
             ";
 
-        let result = expand_and_collect(src_code);
+        let expanded = preprocess(src_code, "test.s", None)
+            .unwrap_or_else(|failure| panic!("preprocess failed: {:?}", failure.errors))
+            .expanded_source;
+        let result = nodes(&expanded);
+
         let labels: Vec<&str> = result
             .iter()
             .filter_map(|node| match node {
@@ -890,8 +894,7 @@ mod tests {
             e1_end:
             ";
 
-        let result = expand_and_collect(src_code);
-        let expected = expand_and_collect(expected_program);
+        let (result, expected) = expand_and_parse(src_code, expected_program);
 
         assert_eq!(result, expected);
     }
@@ -910,8 +913,7 @@ mod tests {
 
         let expected_program = "mov64 r0, 42";
 
-        let result = expand_and_collect(src_code);
-        let expected = expand_and_collect(expected_program);
+        let (result, expected) = expand_and_parse(src_code, expected_program);
 
         assert_eq!(result, expected);
     }
@@ -973,8 +975,7 @@ mod tests {
                 mov64 r1, 0
             ";
 
-        let result = expand_and_collect(src_code);
-        let expected = expand_and_collect(expected_program);
+        let (result, expected) = expand_and_parse(src_code, expected_program);
 
         assert_eq!(result, expected);
     }
@@ -990,8 +991,7 @@ mod tests {
 
         let expected_program = "mov64 r1, 0";
 
-        let result = expand_and_collect(src_code);
-        let expected = expand_and_collect(expected_program);
+        let (result, expected) = expand_and_parse(src_code, expected_program);
 
         assert_eq!(result, expected);
     }
@@ -1010,8 +1010,7 @@ mod tests {
                 exit
             ";
 
-        let result = expand_and_collect(src_code);
-        let expected = expand_and_collect(expected_program);
+        let (result, expected) = expand_and_parse(src_code, expected_program);
 
         assert_eq!(result, expected);
     }
@@ -1052,8 +1051,7 @@ mod tests {
             exit
             exit";
 
-        let result = expand_and_collect(src_code);
-        let expected = expand_and_collect(expected_program);
+        let (result, expected) = expand_and_parse(src_code, expected_program);
 
         assert_eq!(result, expected);
     }
@@ -1100,8 +1098,7 @@ mod tests {
 
         let expected_program = "mov64 r0, 1";
 
-        let result = expand_and_collect(src_code);
-        let expected = expand_and_collect(expected_program);
+        let (result, expected) = expand_and_parse(src_code, expected_program);
 
         assert_eq!(result, expected);
     }
@@ -1120,8 +1117,7 @@ mod tests {
                 mov64 r0, 2
             ";
 
-        let result = expand_and_collect(src_code);
-        let expected = expand_and_collect(expected_program);
+        let (result, expected) = expand_and_parse(src_code, expected_program);
 
         assert_eq!(result, expected);
     }
@@ -1136,8 +1132,7 @@ mod tests {
 
         let expected_program = "";
 
-        let result = expand_and_collect(src_code);
-        let expected = expand_and_collect(expected_program);
+        let (result, expected) = expand_and_parse(src_code, expected_program);
 
         assert_eq!(result, expected);
     }
@@ -1158,8 +1153,7 @@ mod tests {
 
         let expected_program = "mov64 r0, 2";
 
-        let result = expand_and_collect(src_code);
-        let expected = expand_and_collect(expected_program);
+        let (result, expected) = expand_and_parse(src_code, expected_program);
 
         assert_eq!(result, expected);
     }
@@ -1183,8 +1177,7 @@ mod tests {
                     mov64 r0, 5
             ";
 
-        let result = expand_and_collect(src_code);
-        let expected = expand_and_collect(expected_program);
+        let (result, expected) = expand_and_parse(src_code, expected_program);
 
         assert_eq!(result, expected);
     }
@@ -1204,8 +1197,7 @@ mod tests {
                     mov64 r0, 2
             ";
 
-        let result = expand_and_collect(src_code);
-        let expected = expand_and_collect(expected_program);
+        let (result, expected) = expand_and_parse(src_code, expected_program);
 
         assert_eq!(result, expected);
     }
@@ -1225,8 +1217,7 @@ mod tests {
                     exit
             ";
 
-        let result = expand_and_collect(src_code);
-        let expected = expand_and_collect(expected_program);
+        let (result, expected) = expand_and_parse(src_code, expected_program);
 
         assert_eq!(result, expected);
     }
@@ -1307,8 +1298,7 @@ mod tests {
 
         let expected_program = "";
 
-        let result = expand_and_collect(src_code);
-        let expected = expand_and_collect(expected_program);
+        let (result, expected) = expand_and_parse(src_code, expected_program);
 
         assert_eq!(result, expected);
     }
@@ -1327,8 +1317,7 @@ mod tests {
                 mov64 r3, 0
             ";
 
-        let result = expand_and_collect(src_code);
-        let expected = expand_and_collect(expected_program);
+        let (result, expected) = expand_and_parse(src_code, expected_program);
 
         assert_eq!(result, expected);
     }
@@ -1352,8 +1341,7 @@ mod tests {
                     mov64 r1, 0x1
             ";
 
-        let result = expand_and_collect(src_code);
-        let expected = expand_and_collect(expected_program);
+        let (result, expected) = expand_and_parse(src_code, expected_program);
 
         assert_eq!(result, expected);
     }
@@ -1375,8 +1363,7 @@ mod tests {
                     mov64 r2, 0x2
             ";
 
-        let result = expand_and_collect(src_code);
-        let expected = expand_and_collect(expected_program);
+        let (result, expected) = expand_and_parse(src_code, expected_program);
 
         assert_eq!(result, expected);
     }
@@ -1398,8 +1385,7 @@ mod tests {
                     mov64 r2, 0x1
             ";
 
-        let result = expand_and_collect(src_code);
-        let expected = expand_and_collect(expected_program);
+        let (result, expected) = expand_and_parse(src_code, expected_program);
 
         assert_eq!(result, expected);
     }
@@ -1421,8 +1407,7 @@ mod tests {
                     mov64 r2, 0x1
             ";
 
-        let result = expand_and_collect(src_code);
-        let expected = expand_and_collect(expected_program);
+        let (result, expected) = expand_and_parse(src_code, expected_program);
 
         assert_eq!(result, expected);
     }
@@ -1444,8 +1429,7 @@ mod tests {
                     mov64 r1, 0x123
             ";
 
-        let result = expand_and_collect(src_code);
-        let expected = expand_and_collect(expected_program);
+        let (result, expected) = expand_and_parse(src_code, expected_program);
 
         assert_eq!(result, expected);
     }
@@ -1467,8 +1451,7 @@ mod tests {
                     mov64 r3, 0x1
             ";
 
-        let result = expand_and_collect(src_code);
-        let expected = expand_and_collect(expected_program);
+        let (result, expected) = expand_and_parse(src_code, expected_program);
 
         assert_eq!(result, expected);
     }
@@ -1522,8 +1505,7 @@ mod tests {
                 exit
             ";
 
-        let result = expand_and_collect(src_code);
-        let expected = expand_and_collect(expected_program);
+        let (result, expected) = expand_and_parse(src_code, expected_program);
 
         assert_eq!(result, expected);
     }
@@ -1544,8 +1526,7 @@ mod tests {
                 exit
             ";
 
-        let result = expand_and_collect(src_code);
-        let expected = expand_and_collect(expected_program);
+        let (result, expected) = expand_and_parse(src_code, expected_program);
 
         assert_eq!(result, expected);
     }
