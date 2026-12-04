@@ -884,14 +884,19 @@ mod tests {
             \\name:
                 .ascii \\text
             \\name\\()_end:
+                .ascii \\text
             .endm
+            
+            .rodata
             DEF_STR e1, \"error\"
             ";
 
         let expected_program = "
-            e1:
-                .ascii \"error\"
-            e1_end:
+                .rodata
+                e1:
+                    .ascii \"error\"
+                e1_end:
+                    .ascii \"error\"
             ";
 
         let (result, expected) = expand_and_parse(src_code, expected_program);
@@ -964,14 +969,18 @@ mod tests {
     fn test_vararg() {
         let src_code = "
             .macro LOG fmt, op, args:vararg
-                .ascii \\fmt
-                \\op \\args
+                .rodata
+                    msg: .ascii \\fmt
+                .text
+                    \\op \\args
             .endm
             LOG \"hello\", mov64, r1, 0
             ";
 
         let expected_program = "
-                .ascii \"hello\"
+            .rodata
+                msg: .ascii \"hello\"
+            .text
                 mov64 r1, 0
             ";
 
@@ -1113,9 +1122,7 @@ mod tests {
             .endif
             ";
 
-        let expected_program = "
-                mov64 r0, 2
-            ";
+        let expected_program = "mov64 r0, 2";
 
         let (result, expected) = expand_and_parse(src_code, expected_program);
 
@@ -1481,6 +1488,7 @@ mod tests {
             .endm
 
             .macro RETURN_ERR code, msg
+                .text
                 lddw r0, \\code
                 lddw r1, \\msg
                 lddw r2, \\msg\\()_end - \\msg
@@ -1488,16 +1496,19 @@ mod tests {
                 exit
             .endm
 
+            .rodata
             DEF_STR e1, \"error\"
 
             RETURN_ERR 1, e1
             ";
 
         let expected_program = "
+            .rodata
             e1:
                 .ascii \"error\"
             e1_end:
-
+            
+            .text
                 lddw r0, 1
                 lddw r1, e1
                 lddw r2, e1_end - e1
