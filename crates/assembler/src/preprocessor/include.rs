@@ -9,14 +9,13 @@ use {
 
 /// Cut off a trailing `;`, `#` or `//` comment (the grammar's `COMMENT`), so
 /// the preprocessor never reads it as part of a macro argument or directive.
-/// Markers inside a string literal don't count.
-fn strip_comment(line: &str) -> &str {
-    let mut in_string = false;
+/// Keep track of quotes across lines so markers inside strings are preserved.
+fn strip_comment<'a>(line: &'a str, in_string: &mut bool) -> &'a str {
     for (i, c) in line.char_indices() {
         match c {
-            '"' => in_string = !in_string,
-            ';' | '#' if !in_string => return &line[..i],
-            '/' if !in_string && line[i + 1..].starts_with('/') => return &line[..i],
+            '"' => *in_string = !*in_string,
+            ';' | '#' if !*in_string => return &line[..i],
+            '/' if !*in_string && line[i + 1..].starts_with('/') => return &line[..i],
             _ => {}
         }
     }
@@ -93,12 +92,14 @@ fn resolve_recursive(
     include_stack: &mut HashSet<String>,
     output: &mut Vec<SourceLine>,
     errors: &mut Vec<CompileError>,
-) {
+) -> bool {
+    let mut in_string = false;
     for (line_idx, line_text) in source.lines().enumerate() {
         let line_number = (line_idx + 1) as u32;
-        let line_text = strip_comment(line_text);
+        let starts_in_string = in_string;
+        let line_text = strip_comment(line_text, &mut in_string);
 
-        if let Some(include_path) = parse_include_directive(line_text) {
+        if !starts_in_string && let Some(include_path) = parse_include_directive(line_text) {
             // Calculate a span for error reporting.
             // We use the byte offset of this line in the source.
             let line_start: usize = source
@@ -144,7 +145,8 @@ fn resolve_recursive(
                     let included_file_id = registry.add(&resolved_path, content.clone());
                     include_stack.insert(resolved_path.clone());
 
-                    resolve_recursive(
+                    // The included source becomes part of the same stream.
+                    in_string = resolve_recursive(
                         &content,
                         included_file_id,
                         &resolved_path,
@@ -182,6 +184,7 @@ fn resolve_recursive(
             });
         }
     }
+    in_string
 }
 
 #[cfg(test)]
@@ -203,14 +206,36 @@ mod tests {
 
     #[test]
     fn test_strip_comment() {
-        assert_eq!(strip_comment("SUB_LEN 1, 4 ; r2 = 3"), "SUB_LEN 1, 4 ");
-        assert_eq!(strip_comment(".endr # done"), ".endr ");
-        assert_eq!(strip_comment("mov64 r1, 8 / 2 // half"), "mov64 r1, 8 / 2 ");
+        let mut in_string = false;
         assert_eq!(
-            strip_comment(".ascii \"a;b#c//d\" ; text"),
+            strip_comment("SUB_LEN 1, 4 ; r2 = 3", &mut in_string),
+            "SUB_LEN 1, 4 "
+        );
+        assert_eq!(strip_comment(".endr # done", &mut in_string), ".endr ");
+        assert_eq!(
+            strip_comment("mov64 r1, 8 / 2 // half", &mut in_string),
+            "mov64 r1, 8 / 2 "
+        );
+        assert_eq!(
+            strip_comment(".ascii \"a;b#c//d\" ; text", &mut in_string),
             ".ascii \"a;b#c//d\" "
         );
-        assert_eq!(strip_comment("exit"), "exit");
+        assert_eq!(strip_comment("exit", &mut in_string), "exit");
+    }
+
+    #[test]
+    fn test_strip_comment_across_lines() {
+        let mut in_string = false;
+        let first = ".ascii \"AB";
+        assert_eq!(strip_comment(first, &mut in_string), first);
+        for line in ["#CD", "; EF", "// GH"] {
+            assert_eq!(strip_comment(line, &mut in_string), line);
+        }
+        assert_eq!(
+            strip_comment("E\" ; a comment with \"", &mut in_string),
+            "E\" "
+        );
+        assert!(!in_string);
     }
 
     #[test]
@@ -246,6 +271,18 @@ mod tests {
         assert_eq!(registry.path(result[1].origin.file_id), "macros.s");
         assert_eq!(result[1].origin.line, 1);
         assert_eq!(result[2].origin.line, 2);
+    }
+
+    #[test]
+    fn test_multiline_string_continues_after_include() {
+        let mut resolver = MockFileResolver::new();
+        resolver.add_file("message.s", ".ascii \"AB");
+        let source = ".include \"message.s\"\n#CD\nE\" ; done";
+        let result =
+            resolve_includes(source, "<input>", Some(&resolver), &mut FileRegistry::new()).unwrap();
+
+        let lines: Vec<_> = result.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(lines, [".ascii \"AB", "#CD", "E\" "]);
     }
 
     #[test]

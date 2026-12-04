@@ -606,6 +606,33 @@ mod tests {
     }
 
     #[test]
+    fn test_assemble_multiline_ascii_with_comment_marker() {
+        let source = r#"
+.globl entrypoint
+entrypoint:
+    lddw r1, message
+    exit
+.rodata
+message: .ascii "AB
+#CD
+E"
+"#;
+        let assembler = Assembler::new(AssemblerOption::default());
+        let result = assembler.assemble_with_preprocess(source, "test.s", None);
+        let expected = assemble(
+            r#"
+.globl entrypoint
+entrypoint:
+    lddw r1, message
+    exit
+.rodata
+message: .byte 0x41, 0x42, 0x0a, 0x23, 0x43, 0x44, 0x0a, 0x45
+"#,
+        );
+        assert_eq!(result.unwrap(), expected.unwrap());
+    }
+
+    #[test]
     fn test_assemble_rodata_byte() {
         let source = r#"
         .globl entrypoint
