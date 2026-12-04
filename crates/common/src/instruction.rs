@@ -13,6 +13,9 @@ use {
 };
 
 const BPF_ATOMIC_DW: u8 = 0xdb;
+const BPF_ATOMIC_W: u8 = 0xc3;
+const BPF_ATOMIC_H: u8 = 0xcb;
+const BPF_ATOMIC_B: u8 = 0xd3;
 const BPF_LOAD_ACQUIRE_IMM: u32 = 0x100;
 const BPF_STORE_RELEASE_IMM: u32 = 0x110;
 
@@ -96,18 +99,29 @@ impl Instruction {
         }
     }
 
-    /// Remap 64-bit BPF atomic load-acquire and store-release operations
+    /// Remap BPF atomic load-acquire and store-release operations
     /// to plain non-atomic LDX and STX operations.
     fn remap_atomic_operation(bytes: &[u8]) -> Option<[u8; 8]> {
-        if bytes.len() < 8 || !matches!(bytes[0], BPF_ATOMIC_DW) {
+        if bytes.len() < 8
+            || !matches!(
+                bytes[0],
+                BPF_ATOMIC_DW | BPF_ATOMIC_W | BPF_ATOMIC_H | BPF_ATOMIC_B
+            )
+        {
             return None;
         }
         let imm = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
         let new_opcode: Opcode = match (bytes[0], imm) {
             // Map load-acquire to LDX operation
             (BPF_ATOMIC_DW, BPF_LOAD_ACQUIRE_IMM) => Opcode::Ldxdw,
+            (BPF_ATOMIC_W, BPF_LOAD_ACQUIRE_IMM) => Opcode::Ldxw,
+            (BPF_ATOMIC_H, BPF_LOAD_ACQUIRE_IMM) => Opcode::Ldxh,
+            (BPF_ATOMIC_B, BPF_LOAD_ACQUIRE_IMM) => Opcode::Ldxb,
             // Map store-release to STX operation
             (BPF_ATOMIC_DW, BPF_STORE_RELEASE_IMM) => Opcode::Stxdw,
+            (BPF_ATOMIC_W, BPF_STORE_RELEASE_IMM) => Opcode::Stxw,
+            (BPF_ATOMIC_H, BPF_STORE_RELEASE_IMM) => Opcode::Stxh,
+            (BPF_ATOMIC_B, BPF_STORE_RELEASE_IMM) => Opcode::Stxb,
             _ => return None,
         };
         let mut bytes: [u8; 8] = bytes[..8].try_into().unwrap();
@@ -764,7 +778,7 @@ mod test {
     }
 
     #[test]
-    fn test_remap_load_acquire_u64() {
+    fn test_remap_load_acquire_dw() {
         let i = Instruction::from_bytes_sbpf_v3(&hex!("db21100000010000")).unwrap();
         assert_eq!(i.opcode, Opcode::Ldxdw);
         assert_eq!(i.to_bytes().unwrap(), &hex!("7921100000000000"));
@@ -772,11 +786,59 @@ mod test {
     }
 
     #[test]
-    fn test_remap_store_release_u64() {
+    fn test_remap_load_acquire_w() {
+        let i = Instruction::from_bytes_sbpf_v3(&hex!("c332080000010000")).unwrap();
+        assert_eq!(i.opcode, Opcode::Ldxw);
+        assert_eq!(i.to_bytes().unwrap(), &hex!("6132080000000000"));
+        assert_eq!(i.to_asm(AsmFormat::Default).unwrap(), "ldxw r2, [r3+0x8]");
+    }
+
+    #[test]
+    fn test_remap_load_acquire_h() {
+        let i = Instruction::from_bytes_sbpf_v3(&hex!("cb43040000010000")).unwrap();
+        assert_eq!(i.opcode, Opcode::Ldxh);
+        assert_eq!(i.to_bytes().unwrap(), &hex!("6943040000000000"));
+        assert_eq!(i.to_asm(AsmFormat::Default).unwrap(), "ldxh r3, [r4+0x4]");
+    }
+
+    #[test]
+    fn test_remap_load_acquire_b() {
+        let i = Instruction::from_bytes_sbpf_v3(&hex!("d354020000010000")).unwrap();
+        assert_eq!(i.opcode, Opcode::Ldxb);
+        assert_eq!(i.to_bytes().unwrap(), &hex!("7154020000000000"));
+        assert_eq!(i.to_asm(AsmFormat::Default).unwrap(), "ldxb r4, [r5+0x2]");
+    }
+
+    #[test]
+    fn test_remap_store_release_dw() {
         let i = Instruction::from_bytes_sbpf_v3(&hex!("db21100010010000")).unwrap();
         assert_eq!(i.opcode, Opcode::Stxdw);
         assert_eq!(i.to_bytes().unwrap(), &hex!("7b21100000000000"));
         assert_eq!(i.to_asm(AsmFormat::Default).unwrap(), "stxdw [r1+0x10], r2");
+    }
+
+    #[test]
+    fn test_remap_store_release_w() {
+        let i = Instruction::from_bytes_sbpf_v3(&hex!("c332080010010000")).unwrap();
+        assert_eq!(i.opcode, Opcode::Stxw);
+        assert_eq!(i.to_bytes().unwrap(), &hex!("6332080000000000"));
+        assert_eq!(i.to_asm(AsmFormat::Default).unwrap(), "stxw [r2+0x8], r3");
+    }
+
+    #[test]
+    fn test_remap_store_release_h() {
+        let i = Instruction::from_bytes_sbpf_v3(&hex!("cb43040010010000")).unwrap();
+        assert_eq!(i.opcode, Opcode::Stxh);
+        assert_eq!(i.to_bytes().unwrap(), &hex!("6b43040000000000"));
+        assert_eq!(i.to_asm(AsmFormat::Default).unwrap(), "stxh [r3+0x4], r4");
+    }
+
+    #[test]
+    fn test_remap_store_release_b() {
+        let i = Instruction::from_bytes_sbpf_v3(&hex!("d354020010010000")).unwrap();
+        assert_eq!(i.opcode, Opcode::Stxb);
+        assert_eq!(i.to_bytes().unwrap(), &hex!("7354020000000000"));
+        assert_eq!(i.to_asm(AsmFormat::Default).unwrap(), "stxb [r4+0x2], r5");
     }
 
     #[test]
