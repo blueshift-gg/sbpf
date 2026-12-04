@@ -13,13 +13,17 @@ use {
         section::{CodeSection, DataSection, DebugSection},
     },
     directive::{process_directive_statement, process_rodata_directive},
+    either::Either,
     pest::{
         Parser,
         error::{ErrorVariant, InputLocation},
         iterators::Pair,
     },
     pest_derive::Parser,
-    sbpf_common::{inst_param::Number, instruction::Instruction},
+    sbpf_common::{
+        OpcodeTable, inst_param::Number, instruction::Instruction, opcode::Opcode,
+        optype::OperationType,
+    },
     std::collections::HashMap,
 };
 
@@ -609,11 +613,49 @@ fn process_instruction(
     arch: SbpfArch,
     is_llvm: bool,
 ) -> Result<Instruction, CompileError> {
-    if is_llvm {
+    let instruction = if is_llvm {
         llvm::process_instruction(pair, const_map, label_offset_map, arch)
     } else {
         default::process_instruction(pair, const_map, label_offset_map, arch)
+    }?;
+
+    match instruction.opcode.group() {
+        OperationType::BinaryImmediate
+        | OperationType::StoreImmediate
+        | OperationType::JumpImmediate
+        | OperationType::Jump32Immediate => validate_immediate_range(&instruction)?,
+        _ => {}
     }
+
+    Ok(instruction)
+}
+
+/// Rejects an immediate the 32-bit `imm` field would truncate or reinterpret.
+fn validate_immediate_range(inst: &Instruction) -> Result<(), CompileError> {
+    let Some(Either::Right(imm)) = &inst.imm else {
+        return Ok(());
+    };
+
+    let value = imm.to_i64();
+
+    // 64-bit ops (and `stdw`) sign-extend the immediate, so `0xffffffff` would run
+    // as -1. 32-bit ops and `stw` use only its low 32 bits, so there it means what
+    // it says. `lddw` carries wider constants.
+    let min = i64::from(i32::MIN);
+    let max = if inst.opcode.is_32bit() || inst.opcode == Opcode::Stw {
+        i64::from(u32::MAX)
+    } else {
+        i64::from(i32::MAX)
+    };
+    if (min..=max).contains(&value) {
+        return Ok(());
+    }
+
+    Err(CompileError::BytecodeError {
+        error: format!("{} immediate {value} is outside {min}..={max}", inst.opcode),
+        span: inst.span.clone(),
+        custom_label: Some("Out of range immediate".to_string()),
+    })
 }
 
 fn extract_label_from_pair(
