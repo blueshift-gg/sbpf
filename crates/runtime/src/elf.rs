@@ -30,6 +30,20 @@ pub fn load_elf(elf_bytes: &[u8]) -> RuntimeResult<(Vec<Instruction>, Vec<u8>, u
         .map(|ix| ix.expect_left("strict disassembly contains no decode errors"))
         .collect();
 
+    // r11 decodes (sbpf-linker rewrites LLVM's r11 stack arguments), but only
+    // r0-r10 exist when the program runs.
+    if let Some(n) = instructions
+        .iter()
+        .flat_map(|ix| [ix.dst.as_ref(), ix.src.as_ref()])
+        .flatten()
+        .map(|reg| reg.n)
+        .find(|&n| n > 10)
+    {
+        return Err(RuntimeError::ElfParseError(format!(
+            "invalid register: r{n}"
+        )));
+    }
+
     let mut rodata = rodata_section
         .as_ref()
         .map(|s| s.data.clone())
@@ -78,6 +92,43 @@ fn apply_relocations(instructions: &mut [Instruction], rodata: &mut [u8], sectio
     for &(offset, ix_idx) in &section.text_relocations {
         if offset + 8 <= rodata.len() {
             rodata[offset..offset + 8].copy_from_slice(&(ix_idx as u64).to_le_bytes());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use {super::*, sbpf_disassembler::program::Program, std::path::PathBuf};
+
+    fn escrow_elf() -> Vec<u8> {
+        std::fs::read(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/libupstream_pinocchio_escrow.so"),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn load_elf_rejects_registers_above_r10() {
+        let mut elf = escrow_elf();
+        assert!(load_elf(&elf).is_ok());
+
+        let text = Program::from_bytes(&elf)
+            .unwrap()
+            .section_header_entries
+            .into_iter()
+            .find(|s| s.label == ".text\0")
+            .unwrap();
+        // first `mov64 dst, imm` in .text, dst set to r11
+        let mov = (0..text.data.len())
+            .step_by(8)
+            .find(|&i| text.data[i] == 0xb7)
+            .unwrap();
+        elf[text.offset + mov + 1] = (elf[text.offset + mov + 1] & 0xf0) | 11;
+
+        match load_elf(&elf) {
+            Err(RuntimeError::ElfParseError(e)) => assert_eq!(e, "invalid register: r11"),
+            other => panic!("expected invalid register, got {:?}", other.map(|_| ())),
         }
     }
 }
