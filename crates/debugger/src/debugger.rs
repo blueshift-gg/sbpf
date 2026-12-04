@@ -280,11 +280,17 @@ impl Debugger {
         match self.runtime.step() {
             Ok(()) => {
                 if self.runtime.is_halted() {
-                    Ok(DebugEvent::Exit(self.runtime.exit_code().unwrap_or(0)))
-                } else {
-                    let new_pc = self.get_pc();
-                    Ok(DebugEvent::Stopped(new_pc, self.get_line_for_pc(new_pc)))
+                    return Ok(DebugEvent::Exit(self.runtime.exit_code().unwrap_or(0)));
                 }
+                let new_pc = self.get_pc();
+                // Stepping onto a breakpoint hits it now, so the next step runs it
+                // instead of stopping on the same line again.
+                if self.breakpoints.contains(&new_pc) {
+                    self.at_breakpoint = true;
+                    self.last_breakpoint_pc = Some(new_pc);
+                    return Ok(DebugEvent::Breakpoint(new_pc, self.get_line_for_pc(new_pc)));
+                }
+                Ok(DebugEvent::Stopped(new_pc, self.get_line_for_pc(new_pc)))
             }
             Err(e) => Ok(DebugEvent::Error(format!("{e}"))),
         }

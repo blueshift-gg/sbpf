@@ -117,7 +117,10 @@ fn load_session_from_bytes(
 mod tests {
     use {
         super::*,
-        crate::{debugger::DebugMode, input::parse_input},
+        crate::{
+            debugger::{DebugEvent, DebugMode},
+            input::parse_input,
+        },
     };
 
     #[test]
@@ -160,5 +163,48 @@ tail: .ascii "ending"
                 "lddw r2, str_0012"
             ]
         );
+    }
+
+    #[test]
+    fn test_step_onto_breakpoint_runs_it_on_the_next_step() {
+        let source = ".globl entrypoint
+entrypoint:
+    mov64 r0, 1
+    mov64 r1, 2
+    mov64 r2, 3
+    exit
+";
+        let session = || {
+            let bytecode = Assembler::new(AssemblerOption::default())
+                .assemble(source)
+                .unwrap();
+            load_session_from_bytes(
+                bytecode,
+                parse_input("").unwrap(),
+                RuntimeConfig::default(),
+                None,
+            )
+            .unwrap()
+        };
+        let step = |debugger: &mut Debugger| {
+            debugger.set_debug_mode(DebugMode::Step);
+            debugger.run().unwrap()
+        };
+
+        // The pc of `mov64 r1, 2`.
+        let mut first = session();
+        step(&mut first.debugger);
+        let second_pc = first.debugger.get_pc();
+
+        let mut session = session();
+        let debugger = &mut session.debugger;
+        debugger.set_breakpoint(second_pc);
+
+        // Stepping onto the breakpoint hits it...
+        assert!(matches!(step(debugger), DebugEvent::Breakpoint(pc, _) if pc == second_pc));
+        assert_ne!(debugger.get_registers()[1], 2);
+        // ...and the next step runs `mov64 r1, 2` instead of stopping there again.
+        assert!(matches!(step(debugger), DebugEvent::Stopped(pc, _) if pc != second_pc));
+        assert_eq!(debugger.get_registers()[1], 2);
     }
 }
