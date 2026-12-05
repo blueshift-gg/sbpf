@@ -671,6 +671,62 @@ mod tests {
     }
 
     #[test]
+    fn test_assemble_immediate_out_of_range_errors() {
+        // `imm` holds 32 bits and wider values used to lose their high half, so
+        // `mov64 r1, 0x100000001` assembled as `mov64 r1, 0x1`. Values above
+        // i32::MAX fit the field but the VM sign-extends them to fit in the 64 bit registers.
+        // So `mov64 r1, 0xffffffff` ran as `mov64 r1, -1`.
+        for instruction in [
+            "mov64 r1, 0x100000001",
+            "add32 r1, 0x100000000",
+            "jeq r1, 0x1ffffffff, +1",
+            "jeq32 r1, 0x100000000, +1",
+            "stw [r10-8], 0x100000002",
+            "stdw [r10-8], -0x80000001",
+            "r1 = 0x100000001",
+            "if r1 == 0x100000001 goto +1",
+            "mov64 r1, 0x80000000",
+            "add32 r1, 0xffffffff",
+            "jeq r1, 0xffffffff, +1",
+            "stw [r10-8], 0xffffffff",
+            "stdw [r10-8], 0xdeadbeef",
+        ] {
+            let source = format!(".globl entrypoint\nentrypoint:\n    {instruction}\n    exit\n");
+            let instruction_start = source.find(instruction).unwrap();
+            let errors = assemble(&source).unwrap_err();
+
+            assert_eq!(errors.len(), 1, "unexpected errors for `{instruction}`");
+            match &errors[0] {
+                CompileError::BytecodeError {
+                    span, custom_label, ..
+                } => {
+                    assert_eq!(custom_label.as_deref(), Some("Out of range immediate"));
+                    assert_eq!(
+                        span,
+                        &(instruction_start..instruction_start + instruction.len()),
+                        "unexpected span for `{instruction}`"
+                    );
+                }
+                error => panic!("unexpected error for `{instruction}`: {error:?}"),
+            }
+        }
+
+        // `lddw` carries all 64 bits, and the i32 edges still assemble.
+        for instruction in [
+            "lddw r1, 0x100000001",
+            "lddw r1, 0xffffffff",
+            "r1 = 0x100000001 ll",
+            "mov64 r1, 0x7fffffff",
+            "mov64 r1, -0x80000000",
+            "mov64 r1, -1",
+            "stw [r10-8], -1",
+        ] {
+            let source = format!(".globl entrypoint\nentrypoint:\n    {instruction}\n    exit\n");
+            assert!(assemble(&source).is_ok(), "`{instruction}` should assemble");
+        }
+    }
+
+    #[test]
     fn test_assemble_most_negative_offset_and_imm() {
         // Negating 0x8000 or 0x8000000000000000 doesn't fit, so these must match the
         // forms that never negate.

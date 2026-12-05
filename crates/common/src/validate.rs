@@ -1,4 +1,28 @@
-use crate::{errors::SBPFError, inst_param::Number, instruction::Instruction};
+use {
+    crate::{errors::SBPFError, inst_param::Number, instruction::Instruction},
+    either::Either,
+};
+
+/// Rejects an immediate the 32-bit `imm` field would truncate or reinterpret.
+fn validate_immediate_range(inst: &Instruction) -> Result<(), SBPFError> {
+    let Some(Either::Right(imm)) = &inst.imm else {
+        return Ok(());
+    };
+
+    let value = imm.to_i64();
+
+    // The immediates 32-bit `imm` field holds as written. The VM sign-extends
+    // 64-bit immediates, so `0xffffffff` would run as -1; `lddw` carries wider constants.
+    if i32::try_from(value).is_ok() {
+        return Ok(());
+    }
+
+    Err(SBPFError::BytecodeError {
+        error: format!("{} immediate {value} does not fit in an i32", inst.opcode),
+        span: inst.span.clone(),
+        custom_label: Some("Out of range immediate".to_string()),
+    })
+}
 
 pub fn validate_load_immediate(inst: &Instruction) -> Result<(), SBPFError> {
     match (&inst.dst, &inst.src, &inst.off, &inst.imm) {
@@ -30,7 +54,7 @@ pub fn validate_load_memory(inst: &Instruction) -> Result<(), SBPFError> {
 
 pub fn validate_store_immediate(inst: &Instruction) -> Result<(), SBPFError> {
     match (&inst.dst, &inst.src, &inst.off, &inst.imm) {
-        (Some(_dst), None, Some(_off), Some(_imm)) => Ok(()),
+        (Some(_dst), None, Some(_off), Some(_imm)) => validate_immediate_range(inst),
         _ => Err(SBPFError::BytecodeError {
             error: format!(
                 "{} instruction requires destination register, offset, and immediate value",
@@ -117,7 +141,7 @@ fn signed_div_or_mod_error(inst: &Instruction) -> SBPFError {
 
 pub fn validate_binary_immediate(inst: &Instruction) -> Result<(), SBPFError> {
     match (&inst.dst, &inst.src, &inst.off, &inst.imm) {
-        (Some(_dst), None, None, Some(_imm)) => Ok(()),
+        (Some(_dst), None, None, Some(_imm)) => validate_immediate_range(inst),
         _ if inst.is_signed_div_or_mod() => Err(signed_div_or_mod_error(inst)),
         _ => Err(SBPFError::BytecodeError {
             error: format!(
@@ -158,7 +182,7 @@ pub fn validate_jump(inst: &Instruction) -> Result<(), SBPFError> {
 
 pub fn validate_jump_immediate(inst: &Instruction) -> Result<(), SBPFError> {
     match (&inst.dst, &inst.src, &inst.off, &inst.imm) {
-        (Some(_dst), None, Some(_off), Some(_imm)) => Ok(()),
+        (Some(_dst), None, Some(_off), Some(_imm)) => validate_immediate_range(inst),
         _ => Err(SBPFError::BytecodeError {
             error: format!(
                 "{} instruction requires destination register, offset and immediate value",
