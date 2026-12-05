@@ -42,6 +42,9 @@ pub struct Disassembly {
     pub instructions: Vec<Either<Instruction, DisassemblerError>>,
     pub rodata: Option<RodataSection>,
     pub entrypoint: Option<usize>,
+    /// Indices of the `lddw` instructions whose immediate was a .text address
+    /// and now holds the index of the instruction at that address.
+    pub code_refs: BTreeSet<usize>,
 }
 
 pub type DisassembleResult = Result<Parsed<Disassembly>, Vec<DisassemblerError>>;
@@ -317,6 +320,7 @@ impl Program {
         let text_end_addr = text_sh_addr + text_section.data.len() as u64;
 
         let mut rodata_refs = BTreeSet::new();
+        let mut code_refs = BTreeSet::new();
 
         if resolve_offsets {
             // Resolve jump/call labels and collect rodata references
@@ -366,6 +370,7 @@ impl Program {
                         if target_slot < slot_to_idx.len() {
                             let ix_idx = slot_to_idx[target_slot];
                             ix.imm = Some(Either::Right(Number::Int(ix_idx as i64)));
+                            code_refs.insert(idx);
                         }
                     }
                 }
@@ -405,6 +410,7 @@ impl Program {
                 instructions: ixs,
                 rodata,
                 entrypoint: entrypoint_idx,
+                code_refs,
             },
             errors,
         })

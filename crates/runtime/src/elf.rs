@@ -18,6 +18,7 @@ pub fn load_elf(elf_bytes: &[u8]) -> RuntimeResult<(Vec<Instruction>, Vec<u8>, u
         instructions,
         rodata: rodata_section,
         entrypoint: entrypoint_idx,
+        ..
     } = program
         .to_ixs()
         .and_then(Parsed::into_strict)
