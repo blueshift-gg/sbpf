@@ -192,6 +192,13 @@ fn render_asm(
                     fn_targets.insert(target_pos);
                 }
             }
+
+            if disassembly.code_refs.contains(&idx)
+                && let Some(Either::Right(Number::Int(target_idx))) = &ix.imm
+                && let Some(&target_pos) = positions.get(*target_idx as usize)
+            {
+                fn_targets.insert(target_pos);
+            }
         }
 
         // Collect all rodata relocation labels.
@@ -279,10 +286,23 @@ fn render_asm(
 
             if ix.opcode == Opcode::Lddw
                 && let Some(Either::Right(Number::Int(imm))) = &ix.imm
-                && let Some(rodata) = &rodata
-                && let Some(label) = rodata.get_label(*imm as u64)
             {
-                ix.imm = Some(Either::Left(label.to_string()));
+                // A .text address was turned into an instruction index, so
+                // print the function label rather than the index.
+                if disassembly.code_refs.contains(&idx) {
+                    if let Some(&target_pos) = positions.get(*imm as usize) {
+                        let label = if entrypoint_offset == Some(target_pos) {
+                            "entrypoint".to_string()
+                        } else {
+                            format!("fn_{:04x}", target_pos)
+                        };
+                        ix.imm = Some(Either::Left(label));
+                    }
+                } else if let Some(rodata) = &rodata
+                    && let Some(label) = rodata.get_label(*imm as u64)
+                {
+                    ix.imm = Some(Either::Left(label.to_string()));
+                }
             }
 
             output.push_str(&format!("{}{}\n", indent, ix.to_asm(format)?));
@@ -814,6 +834,88 @@ fn_0010:
   exit
 "#
         );
+    }
+
+    #[test]
+    fn test_disassemble_v0_lddw_function_address() {
+        // v0 code addresses in lddw are turned into instruction indexes, so
+        // they need a label or the output loads the index instead.
+        let source = r#".globl entrypoint
+entrypoint:
+  lddw r1, func
+  callx r1
+  exit
+func:
+  mov64 r0, 0
+  exit
+"#;
+        let assembler = sbpf_assembler::Assembler::new(
+            sbpf_assembler::AssemblerOption::default().with_arch(sbpf_assembler::SbpfArch::V0),
+        );
+        let elf_bytes = assembler.assemble(source).unwrap();
+
+        let asm = disassemble_program(
+            Program::from_bytes(&elf_bytes).unwrap(),
+            AsmFormat::Default,
+            false,
+        );
+        let expected = r#".globl entrypoint
+entrypoint:
+  lddw r1, fn_0020
+  callx r1
+  exit
+fn_0020:
+  mov64 r0, 0x0
+  exit
+"#;
+        assert_eq!(ast(&asm), ast(expected));
+        assert_eq!(assembler.assemble(&asm).unwrap(), elf_bytes);
+    }
+
+    /// Parses a v0 program and clears the spans, so two programs that only
+    /// differ in layout compare equal.
+    fn ast(program: &str) -> Vec<sbpf_assembler::astnode::ASTNode> {
+        use sbpf_assembler::{astnode::ASTNode, parser::Token};
+
+        fn strip(token: &mut Token) {
+            match token {
+                Token::Directive(_, span)
+                | Token::Identifier(_, span)
+                | Token::ImmediateValue(_, span)
+                | Token::StringLiteral(_, span)
+                | Token::VectorLiteral(_, span) => *span = 0..0,
+            }
+        }
+
+        let layout = sbpf_assembler::parser::parse(program, sbpf_assembler::SbpfArch::V0)
+            .unwrap_or_else(|errors| panic!("parse failed: {errors:?}"));
+        let mut nodes = layout.code_section.get_nodes().clone();
+        nodes.extend(layout.data_section.get_nodes().iter().cloned());
+        for node in &mut nodes {
+            match node {
+                ASTNode::Directive { directive } => {
+                    directive.span = 0..0;
+                    directive.args.iter_mut().for_each(strip);
+                }
+                ASTNode::GlobalDecl { global_decl } => global_decl.span = 0..0,
+                ASTNode::EquDecl { equ_decl } => {
+                    equ_decl.span = 0..0;
+                    strip(&mut equ_decl.value);
+                }
+                ASTNode::ExternDecl { extern_decl } => {
+                    extern_decl.span = 0..0;
+                    extern_decl.args.iter_mut().for_each(strip);
+                }
+                ASTNode::RodataDecl { rodata_decl } => rodata_decl.span = 0..0,
+                ASTNode::Label { label, .. } => label.span = 0..0,
+                ASTNode::ROData { rodata, .. } => {
+                    rodata.span = 0..0;
+                    rodata.args.iter_mut().for_each(strip);
+                }
+                ASTNode::Instruction { instruction, .. } => instruction.span = 0..0,
+            }
+        }
+        nodes
     }
 
     #[test]
