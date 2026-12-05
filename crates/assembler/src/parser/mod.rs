@@ -54,7 +54,7 @@ pub(crate) struct ParseContext<'a> {
 const BPF_X: u8 = 0x08;
 
 /// Token types used in the AST
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Token {
     Directive(String, std::ops::Range<usize>),
     Identifier(String, std::ops::Range<usize>),
