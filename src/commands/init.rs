@@ -13,6 +13,7 @@ use {
 };
 
 const MOLLUSK_SVM_VERSION: &str = env!("MOLLUSK_SVM_VERSION");
+const SERDE_JSON_VERSION: &str = env!("SERDE_JSON_VERSION");
 const SOLANA_ACCOUNT_VERSION: &str = env!("SOLANA_ACCOUNT_VERSION");
 const SOLANA_ADDRESS_VERSION: &str = env!("SOLANA_ADDRESS_VERSION");
 const SOLANA_INSTRUCTION_VERSION: &str = env!("SOLANA_INSTRUCTION_VERSION");
@@ -114,6 +115,7 @@ pub fn init(args: InitArgs) -> Result<(), Error> {
                 CARGO_TOML
                     .replace("default_project_name", &project_name)
                     .replace("{{MOLLUSK_SVM_VERSION}}", MOLLUSK_SVM_VERSION)
+                    .replace("{{SERDE_JSON_VERSION}}", SERDE_JSON_VERSION)
                     .replace("{{SOLANA_ACCOUNT_VERSION}}", SOLANA_ACCOUNT_VERSION)
                     .replace("{{SOLANA_ADDRESS_VERSION}}", SOLANA_ADDRESS_VERSION)
                     .replace("{{SOLANA_INSTRUCTION_VERSION}}", SOLANA_INSTRUCTION_VERSION),

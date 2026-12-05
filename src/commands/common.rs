@@ -156,6 +156,7 @@ edition = "2021"
 
 [dev-dependencies]
 mollusk-svm = "{{MOLLUSK_SVM_VERSION}}"
+serde_json = "{{SERDE_JSON_VERSION}}"
 solana-account = "{{SOLANA_ACCOUNT_VERSION}}"
 solana-address = "{{SOLANA_ADDRESS_VERSION}}"
 solana-instruction = "{{SOLANA_INSTRUCTION_VERSION}}"
@@ -171,11 +172,15 @@ mod tests {
 
     #[test]
     fn test_hello_world() {
-        let program_id_keypair_bytes = std::fs::read("deploy/default_project_name-keypair.json").unwrap()
-            [..32]
-            .try_into()
-            .expect("slice with incorrect length");
-        let program_id = Address::new_from_array(program_id_keypair_bytes);
+        let keypair_json = std::fs::read("deploy/default_project_name-keypair.json")
+            .expect("failed to read the program keypair file");
+        let keypair_bytes: Vec<u8> = serde_json::from_slice(&keypair_json)
+            .unwrap_or_else(|_| panic!("program keypair file must contain a JSON array of bytes"));
+        let public_key = keypair_bytes
+            .get(32..)
+            .and_then(|bytes| bytes.try_into().ok())
+            .expect("program keypair must contain 64 bytes");
+        let program_id = Address::new_from_array(public_key);
 
         let instruction = Instruction::new_with_bytes(
             program_id,
