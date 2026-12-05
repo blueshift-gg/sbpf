@@ -1,8 +1,10 @@
 use {
     crate::errors::DisassemblerError,
-    object::{Endianness, Object, ObjectSection, read::elf::ElfFile64},
+    object::{Endianness, Object, ObjectSection, elf::STT_FUNC, read::elf::ElfFile64},
     serde::{Deserialize, Serialize},
 };
+
+const DYNSYM_ENTRY_SIZE: usize = 24;
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,6 +36,9 @@ pub struct Relocation {
     pub rel_type: RelocationType,
     pub symbol_index: u32,
     pub symbol_name: Option<String>,
+    /// Address of the called function when the symbol is defined in the
+    /// program (a bpf-to-bpf call through `.dynsym`), `None` for a syscall.
+    pub function_address: Option<u64>,
 }
 
 impl Relocation {
@@ -92,12 +97,21 @@ impl Relocation {
             } else {
                 None
             };
+            // Resolve function address if the call targets a function defined in the program
+            let function_address = if rel_type == RelocationType::R_BPF_64_32 {
+                dynsym_data
+                    .as_ref()
+                    .and_then(|dynsym| defined_function_address(dynsym, symbol_index as usize))
+            } else {
+                None
+            };
 
             relocations.push(Relocation {
                 offset,
                 rel_type,
                 symbol_index,
                 symbol_name,
+                function_address,
             });
         }
 
@@ -115,8 +129,18 @@ impl Relocation {
 
     /// Check if this is a syscall relocation
     pub fn is_syscall(&self) -> bool {
-        self.rel_type == RelocationType::R_BPF_64_32
+        self.rel_type == RelocationType::R_BPF_64_32 && self.function_address.is_none()
     }
+}
+
+/// Address of the symbol at `symbol_index` if it is a function defined in the
+/// program. Like the loader, a `STT_FUNC` symbol with a non-zero value is a
+/// bpf-to-bpf call target and anything else is a syscall.
+fn defined_function_address(dynsym_data: &[u8], symbol_index: usize) -> Option<u64> {
+    let start = symbol_index.checked_mul(DYNSYM_ENTRY_SIZE)?;
+    let entry = dynsym_data.get(start..start.checked_add(DYNSYM_ENTRY_SIZE)?)?;
+    let st_value = u64::from_le_bytes(entry[8..16].try_into().ok()?);
+    (entry[4] & 0xf == STT_FUNC && st_value != 0).then_some(st_value)
 }
 
 /// Resolve symbol name for the provided index using .dynsym and .dynstr data
@@ -125,8 +149,6 @@ fn resolve_symbol_name(
     dynstr_data: &[u8],
     symbol_index: usize,
 ) -> Result<String, DisassemblerError> {
-    const DYNSYM_ENTRY_SIZE: usize = 24;
-
     // Calculate offset into .dynsym for this symbol.
     let symbol_entry_offset = symbol_index * DYNSYM_ENTRY_SIZE;
     if symbol_entry_offset + 4 > dynsym_data.len() {
