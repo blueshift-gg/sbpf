@@ -79,6 +79,7 @@ pub struct AST {
     function_entries: HashSet<String>,
     text_size: u64,
     rodata_size: u64,
+    rodata_alignment: u64,
     rodata_relocations: Vec<RodataRelocation>,
 }
 
@@ -112,6 +113,13 @@ impl AST {
     //
     pub fn set_rodata_size(&mut self, rodata_size: u64) {
         self.rodata_size = rodata_size;
+    }
+
+    /// Sets the alignment the start of rodata needs, the largest alignment of
+    /// anything placed in it. Only v0 uses it: there rodata comes right after
+    /// the text, so its start depends on the final text size.
+    pub fn set_rodata_alignment(&mut self, alignment: u64) {
+        self.rodata_alignment = alignment;
     }
 
     //
@@ -189,7 +197,6 @@ pub fn build_program(
     let optimization = run_optimizations(&mut ast, &optimization);
     let mut errors = optimization.errors;
 
-    let (label_offset_map, numeric_labels) = label_offset_map(&ast);
     let program_is_static = arch.is_v3()
         || (ast.rodata_relocations.is_empty()
             && !ast.nodes.iter().any(|node| {
@@ -197,6 +204,10 @@ pub fn build_program(
                     if inst.is_syscall()
                     || (inst.opcode == Opcode::Lddw && matches!(&inst.imm, Some(Either::Left(_)))))
             }));
+    if !arch.is_v3() {
+        align_v0_rodata(&mut ast, program_is_static);
+    }
+    let (label_offset_map, numeric_labels) = label_offset_map(&ast);
 
     let label_resolution = resolve_label_references(
         &mut ast,
@@ -231,6 +242,44 @@ pub fn build_program(
             debug_sections: Vec::default(),
         })
     }
+}
+
+/// On v0 rodata starts after the ELF header, the program headers and the text,
+/// which only makes it 8-aligned. Zero bytes in front of it move every rodata
+/// entry to an address that keeps the alignment it was laid out with.
+fn align_v0_rodata(ast: &mut AST, program_is_static: bool) {
+    if ast.rodata_nodes.is_empty() || ast.rodata_alignment <= 1 {
+        return;
+    }
+    let program_headers = if program_is_static { 0 } else { 3 };
+    let start = 64 + program_headers * 56 + ast.text_size;
+    let padding = start.next_multiple_of(ast.rodata_alignment) - start;
+    if padding == 0 {
+        return;
+    }
+    for node in &mut ast.rodata_nodes {
+        if let ASTNode::ROData { offset, .. } = node {
+            *offset += padding;
+        }
+    }
+    for relocation in &mut ast.rodata_relocations {
+        relocation.offset += padding;
+    }
+    ast.rodata_nodes.insert(
+        0,
+        ASTNode::ROData {
+            rodata: ROData {
+                name: String::from(".rodata.__v0_align"),
+                args: vec![
+                    Token::Directive(String::from("byte"), 0..1),
+                    Token::VectorLiteral(vec![Number::Int(0); padding as usize], 0..1),
+                ],
+                span: 0..1,
+            },
+            offset: 0,
+        },
+    );
+    ast.rodata_size += padding;
 }
 
 /// Checks every instruction's operands against its opcode group before
@@ -879,6 +928,32 @@ mod tests {
             &layout.data_section.bytecode()[..8],
             &(ProgramHeader::V3_RODATA_VADDR + 8).to_le_bytes()
         );
+    }
+
+    #[test]
+    fn test_build_program_rodata_alignment_v0() {
+        let mut ast = rodata_data_relocation_ast();
+        ast.set_rodata_alignment(64);
+        let layout = build_program(ast, SbpfArch::V0, OptimizationConfig::default()).unwrap();
+        // Rodata would start at 64 + 3 * 56 + 8 = 240, 16 zero bytes move it to 256.
+        let bytes = layout.data_section.bytecode();
+        assert_eq!(&bytes[..16], &[0; 16]);
+        let target_address: u64 = 256 + 8;
+        assert_eq!(&bytes[16..24], &(target_address << 32).to_le_bytes());
+        assert_eq!(bytes.len(), 32);
+    }
+
+    #[test]
+    fn test_build_program_rodata_alignment_v3() {
+        let mut ast = rodata_data_relocation_ast();
+        ast.set_rodata_alignment(64);
+        let layout = build_program(ast, SbpfArch::V3, OptimizationConfig::default()).unwrap();
+        let bytes = layout.data_section.bytecode();
+        assert_eq!(
+            &bytes[..8],
+            &(ProgramHeader::V3_RODATA_VADDR + 8).to_le_bytes()
+        );
+        assert_eq!(bytes.len(), 16);
     }
 
     #[test]
