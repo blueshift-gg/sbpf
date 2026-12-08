@@ -126,7 +126,7 @@ mod tests {
         let taker_account = Account::new(10_000_000_000, 0, &Address::default());
         let mint_a_account = Account {
             lamports: mollusk
-                .sysvars
+                .sysvars()
                 .rent
                 .minimum_balance(spl_token_interface::state::Mint::LEN),
             data: mint_a_data_bytes,
@@ -137,7 +137,7 @@ mod tests {
 
         let mint_b_account = Account {
             lamports: mollusk
-                .sysvars
+                .sysvars()
                 .rent
                 .minimum_balance(spl_token_interface::state::Mint::LEN),
             data: mint_b_data_bytes,
@@ -346,7 +346,7 @@ mod tests {
         let maker_account = Account::new(10_000_000_000, 0, &Address::default());
         let mint_a_account = Account {
             lamports: mollusk
-                .sysvars
+                .sysvars()
                 .rent
                 .minimum_balance(spl_token_interface::state::Mint::LEN),
             data: mint_a_data_bytes,
@@ -357,7 +357,7 @@ mod tests {
 
         let mint_b_account = Account {
             lamports: mollusk
-                .sysvars
+                .sysvars()
                 .rent
                 .minimum_balance(spl_token_interface::state::Mint::LEN),
             data: mint_b_data_bytes,

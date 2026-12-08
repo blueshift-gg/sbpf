@@ -43,7 +43,7 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 solana-program-pack = { workspace = true }
-spl-token-interface = "2.0.0"
+spl-token-interface = "3.0.0"
 spl-associated-token-account-interface = "2.0.0"
 mollusk-svm = { workspace = true }
 mollusk-svm-programs-token = { workspace = true }
