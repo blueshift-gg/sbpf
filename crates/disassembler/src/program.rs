@@ -321,6 +321,14 @@ impl Program {
 
         let mut rodata_refs = BTreeSet::new();
         let mut code_refs = BTreeSet::new();
+        // Text addresses of the lddw instructions the loader relocates. A code
+        // address in a v0 lddw always has one, a plain number never does.
+        let relocated_lddws: BTreeSet<u64> = self
+            .relocations
+            .iter()
+            .filter(|r| r.rel_type == crate::relocation::RelocationType::R_BPF_64_RELATIVE)
+            .map(|r| r.offset)
+            .collect();
 
         if resolve_offsets {
             // Resolve jump/call labels and collect rodata references
@@ -362,7 +370,11 @@ impl Program {
                     let addr = *imm as u64;
                     if rodata_info.is_some() && addr >= rodata_base && addr < rodata_end {
                         rodata_refs.insert(addr);
-                    } else if !is_sbpf_v3 && addr >= text_sh_addr && addr < text_end_addr {
+                    } else if !is_sbpf_v3
+                        && addr >= text_sh_addr
+                        && addr < text_end_addr
+                        && relocated_lddws.contains(&(text_sh_addr + idx_to_slot[idx] as u64 * 8))
+                    {
                         // Convert text address to instruction index for callx.
                         // Not for v3: its code lives at 1 << 32 and the VM resolves it.
                         let byte_offset = addr - text_sh_addr;

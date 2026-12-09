@@ -872,6 +872,30 @@ fn_0020:
         assert_eq!(assembler.assemble(&asm).unwrap(), elf_bytes);
     }
 
+    #[test]
+    fn test_disassemble_v0_lddw_number_in_text_range() {
+        // .text runs from 0xe8 to 0x108 here, but 256 has no relocation, so it
+        // stays a number.
+        let source = r#".globl entrypoint
+entrypoint:
+  lddw r1, 256
+  call sol_log_64_
+  exit
+"#;
+        let assembler = sbpf_assembler::Assembler::new(
+            sbpf_assembler::AssemblerOption::default().with_arch(sbpf_assembler::SbpfArch::V0),
+        );
+        let elf_bytes = assembler.assemble(source).unwrap();
+
+        let asm = disassemble_program(
+            Program::from_bytes(&elf_bytes).unwrap(),
+            AsmFormat::Default,
+            false,
+        );
+        assert!(asm.contains("lddw r1, 0x100"), "{asm}");
+        assert_eq!(assembler.assemble(&asm).unwrap(), elf_bytes);
+    }
+
     /// Parses a v0 program and clears the spans, so two programs that only
     /// differ in layout compare equal.
     fn ast(program: &str) -> Vec<sbpf_assembler::astnode::ASTNode> {
