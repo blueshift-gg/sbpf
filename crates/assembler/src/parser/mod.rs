@@ -447,13 +447,7 @@ fn process_statement(pair: Pair<Rule>, ctx: &mut ParseContext) {
                 let span_range = span.start()..span.end();
                 let is_llvm = inner.as_rule() == Rule::instr_llvm;
 
-                match process_instruction(
-                    inner,
-                    ctx.const_map,
-                    ctx.label_offset_map,
-                    ctx.arch,
-                    is_llvm,
-                ) {
+                match process_instruction(inner, ctx, is_llvm) {
                     Ok(instruction) => {
                         if !ctx.rodata_phase {
                             let size = instruction.get_size();
@@ -543,13 +537,7 @@ fn process_label(pair: Pair<Rule>, ctx: &mut ParseContext) {
                     Err(e) => ctx.errors.push(e),
                 }
             } else if let Some(inst_pair) = instruction_opt {
-                if let Err(e) = process_instruction(
-                    inst_pair,
-                    ctx.const_map,
-                    ctx.label_offset_map,
-                    ctx.arch,
-                    is_llvm,
-                ) {
+                if let Err(e) = process_instruction(inst_pair, ctx, is_llvm) {
                     ctx.errors.push(e);
                 }
                 if !ctx.missing_text_directive {
@@ -580,13 +568,7 @@ fn process_label(pair: Pair<Rule>, ctx: &mut ParseContext) {
             });
 
             if let Some(inst_pair) = instruction_opt {
-                match process_instruction(
-                    inst_pair,
-                    ctx.const_map,
-                    ctx.label_offset_map,
-                    ctx.arch,
-                    is_llvm,
-                ) {
+                match process_instruction(inst_pair, ctx, is_llvm) {
                     Ok(instruction) => {
                         let size = instruction.get_size();
                         ctx.ast.nodes.push(ASTNode::Instruction {
@@ -604,15 +586,13 @@ fn process_label(pair: Pair<Rule>, ctx: &mut ParseContext) {
 
 fn process_instruction(
     pair: Pair<Rule>,
-    const_map: &HashMap<String, Number>,
-    label_offset_map: &HashMap<String, (Number, Section)>,
-    arch: SbpfArch,
+    ctx: &mut ParseContext,
     is_llvm: bool,
 ) -> Result<Instruction, CompileError> {
     if is_llvm {
-        llvm::process_instruction(pair, const_map, label_offset_map, arch)
+        llvm::process_instruction(pair, ctx)
     } else {
-        default::process_instruction(pair, const_map, label_offset_map, arch)
+        default::process_instruction(pair, ctx)
     }
 }
 

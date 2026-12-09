@@ -1,5 +1,5 @@
 use {
-    super::{Rule, Section},
+    super::{ParseContext, Rule, Section},
     crate::{SbpfArch, errors::CompileError},
     either::Either,
     pest::iterators::Pair,
@@ -33,20 +33,19 @@ pub(crate) fn parse_operand(
     const_map: &HashMap<String, Number>,
     label_offset_map: &HashMap<String, (Number, Section)>,
 ) -> Result<Either<String, Number>, CompileError> {
-    let span = pair.as_span();
-    let span_range = span.start()..span.end();
+    let constant = |name: &str| const_map.get(name).cloned();
+    eval_operand_expression(operand_expression(pair)?, &constant, label_offset_map)
+}
 
-    // operand = { expression }, so unwrap the inner expression
-    let expr = pair
-        .into_inner()
+fn operand_expression(pair: Pair<Rule>) -> Result<Pair<Rule>, CompileError> {
+    let span = pair.as_span();
+    pair.into_inner()
         .next()
         .ok_or_else(|| CompileError::ParseError {
             error: "Invalid operand".to_string(),
-            span: span_range.clone(),
+            span: span.start()..span.end(),
             custom_label: None,
-        })?;
-
-    eval_operand_expression(expr, const_map, label_offset_map)
+        })
 }
 
 /// Evaluate an expression used as an instruction operand.
@@ -57,7 +56,7 @@ pub(crate) fn parse_operand(
 ///   const_map and label_offset_map. Labels must be in the same section.
 fn eval_operand_expression(
     pair: Pair<Rule>,
-    const_map: &HashMap<String, Number>,
+    constant: &impl Fn(&str) -> Option<Number>,
     label_offset_map: &HashMap<String, (Number, Section)>,
 ) -> Result<Either<String, Number>, CompileError> {
     let span = pair.as_span();
@@ -82,8 +81,8 @@ fn eval_operand_expression(
 
     // For a bare symbol not in const_map, defer resolution
     if is_single_symbol {
-        if let Some(value) = const_map.get(&single_symbol_name) {
-            return Ok(Either::Right(value.clone()));
+        if let Some(value) = constant(&single_symbol_name) {
+            return Ok(Either::Right(value));
         }
         // Not in const_map — return as unresolved for build_program to handle
         return Ok(Either::Left(single_symbol_name));
@@ -94,7 +93,7 @@ fn eval_operand_expression(
         match inner.as_rule() {
             Rule::term => {
                 let val =
-                    eval_operand_term(inner, const_map, label_offset_map, &mut label_sections)?;
+                    eval_operand_term(inner, constant, label_offset_map, &mut label_sections)?;
                 terms.push(val);
             }
             Rule::bin_op => {
@@ -201,7 +200,7 @@ fn apply_binary_op(
 
 fn eval_operand_term(
     pair: Pair<Rule>,
-    const_map: &HashMap<String, Number>,
+    constant: &impl Fn(&str) -> Option<Number>,
     label_offset_map: &HashMap<String, (Number, Section)>,
     label_sections: &mut Vec<(String, Section)>,
 ) -> Result<Number, CompileError> {
@@ -212,7 +211,7 @@ fn eval_operand_term(
         match inner.as_rule() {
             Rule::expression => {
                 // Parenthesized sub-expression — recurse, but must fully resolve
-                let result = eval_operand_expression(inner, const_map, label_offset_map)?;
+                let result = eval_operand_expression(inner, constant, label_offset_map)?;
                 return match result {
                     Either::Right(val) => Ok(val),
                     Either::Left(name) => Err(CompileError::ParseError {
@@ -230,8 +229,8 @@ fn eval_operand_term(
             }
             Rule::symbol => {
                 let name = inner.as_str().to_string();
-                if let Some(value) = const_map.get(&name) {
-                    return Ok(value.clone());
+                if let Some(value) = constant(&name) {
+                    return Ok(value);
                 }
                 if let Some((value, section)) = label_offset_map.get(&name) {
                     label_sections.push((name, *section));
@@ -380,8 +379,7 @@ pub fn process_exit(span: std::ops::Range<usize>) -> Result<Instruction, Compile
 
 pub(crate) fn process_lddw(
     pair: Pair<Rule>,
-    const_map: &HashMap<String, Number>,
-    label_offset_map: &HashMap<String, (Number, Section)>,
+    ctx: &mut ParseContext,
     span: std::ops::Range<usize>,
 ) -> Result<Instruction, CompileError> {
     let mut dst = None;
@@ -390,7 +388,29 @@ pub(crate) fn process_lddw(
     for inner in pair.into_inner() {
         match inner.as_rule() {
             Rule::register => dst = Some(parse_register(inner)?),
-            Rule::operand => imm = Some(parse_operand(inner, const_map, label_offset_map)?),
+            Rule::operand => {
+                let expression = operand_expression(inner)?;
+                let base = match lddw_address_label(expression.clone(), ctx.const_map) {
+                    Ok(Some((label, true))) => ctx
+                        .label_offset_map
+                        .get(label)
+                        .map(|(offset, _)| (label, offset)),
+                    _ => None,
+                };
+                let constant = |name: &str| match base {
+                    Some((label, offset)) if name == label => Some(offset.clone()),
+                    _ => ctx.const_map.get(name).cloned(),
+                };
+                let value = eval_operand_expression(expression, &constant, ctx.label_offset_map)?;
+                imm = Some(match (base, value) {
+                    (Some((label, offset)), Either::Right(value)) => {
+                        let addend = i128::from(value.to_i64()) - i128::from(offset.to_i64());
+                        ctx.ast.set_lddw_addend(span.start, addend);
+                        Either::Left(label.to_owned())
+                    }
+                    (_, value) => value,
+                });
+            }
             _ => {}
         }
     }
@@ -403,6 +423,35 @@ pub(crate) fn process_lddw(
         imm,
         span,
     })
+}
+
+// Identify a single label with a coefficient of +1 or -1 without evaluating
+// the arithmetic. A label in a product or a second label keeps the original
+// section-offset semantics.
+fn lddw_address_label<'a>(
+    expression: Pair<'a, Rule>,
+    const_map: &HashMap<String, Number>,
+) -> Result<Option<(&'a str, bool)>, ()> {
+    let mut parts = expression.into_inner();
+    let mut previous = "+";
+    let mut label = None;
+    while let Some(term) = parts.next() {
+        let term = term.into_inner().next().ok_or(())?;
+        let next = parts.next().map(|op| op.as_str()).unwrap_or_default();
+        let symbol = match term.as_rule() {
+            Rule::expression => lddw_address_label(term, const_map)?,
+            Rule::symbol if !const_map.contains_key(term.as_str()) => Some((term.as_str(), true)),
+            _ => None,
+        };
+        if let Some((name, positive)) = symbol {
+            if label.is_some() || matches!(previous, "*" | "/") || matches!(next, "*" | "/") {
+                return Err(());
+            }
+            label = Some((name, positive != (previous == "-")));
+        }
+        previous = next;
+    }
+    Ok(label)
 }
 
 pub fn process_endian(
