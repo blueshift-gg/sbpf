@@ -231,6 +231,7 @@ pub fn build_program(
             prog_is_static: program_is_static,
             arch,
             input_text_size,
+            function_entries: ast.function_entries.clone(),
             debug_sections: Vec::default(),
         })
     }

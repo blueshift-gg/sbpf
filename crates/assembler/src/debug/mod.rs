@@ -26,7 +26,7 @@ pub struct DebugData {
     pub code_end: u64,
 }
 
-fn calc_name_offset(names: &[String]) -> u32 {
+pub(crate) fn calc_name_offset(names: &[String]) -> u32 {
     (names
         .iter()
         .filter(|n| !n.is_empty())

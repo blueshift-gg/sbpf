@@ -1,15 +1,16 @@
 use {
     crate::{
+        astnode::ASTNode,
         debug::{self, AddressMap, DebugData, relink_debug_sections, reuse_debug_sections},
         dynsym::{DynamicSymbol, RelDyn, RelocationType},
         header::{ElfHeader, ProgramHeader},
         parser::ProgramLayout,
         section::{
             DebugSection, DynStrSection, DynSymSection, DynamicSection, NullSection, RelDynSection,
-            Section, SectionType, ShStrTabSection,
+            Section, SectionType, ShStrTabSection, SymTabSection, TextSymbol,
         },
     },
-    std::{fs::File, io::Write, path::Path},
+    std::{collections::HashSet, fs::File, io::Write, path::Path},
 };
 
 #[derive(Debug)]
@@ -68,6 +69,58 @@ impl ProgramLayout {
             self.text_vaddr() + self.input_text_size
         }
     }
+
+    /// `.symtab` entries for the labels in `.text`. Labels starting with `.`
+    /// are assembler-local and left out. A label is a function if it is a
+    /// declared function entry or an entry point, and a function extends to
+    /// the next one.
+    fn text_symbols(&self) -> Vec<TextSymbol> {
+        let entry_points: HashSet<String> = self
+            .dynamic_symbols
+            .get_entry_points()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        let is_function =
+            |name: &str| self.function_entries.contains(name) || entry_points.contains(name);
+        let labels: Vec<(&str, u64)> = self
+            .code_section
+            .get_nodes()
+            .iter()
+            .filter_map(|node| match node {
+                ASTNode::Label { label, offset } if !label.name.starts_with('.') => {
+                    Some((label.name.as_str(), *offset))
+                }
+                _ => None,
+            })
+            .collect();
+        let function_starts: Vec<u64> = labels
+            .iter()
+            .filter(|(name, _)| is_function(name))
+            .map(|&(_, offset)| offset)
+            .collect();
+        let text_size = self.code_section.size();
+
+        labels
+            .into_iter()
+            .map(|(name, offset)| {
+                let is_function = is_function(name);
+                let size = if is_function {
+                    let next = function_starts.iter().find(|&&start| start > offset);
+                    next.copied().unwrap_or(text_size) - offset
+                } else {
+                    0
+                };
+                TextSymbol {
+                    name: name.to_string(),
+                    is_function,
+                    is_global: entry_points.contains(name),
+                    value: self.text_vaddr() + offset,
+                    size,
+                }
+            })
+            .collect()
+    }
 }
 
 impl Program {
@@ -75,6 +128,7 @@ impl Program {
         let ph_count = layout.program_header_count();
         let text_vaddr = layout.text_vaddr();
         let address_map = AddressMap::new(&layout);
+        let text_symbols = layout.text_symbols();
         let ProgramLayout {
             code_section,
             data_section,
@@ -83,6 +137,7 @@ impl Program {
             prog_is_static,
             arch,
             input_text_size: _,
+            function_entries: _,
             debug_sections,
         } = layout;
         let debug_sections = relink_debug_sections(debug_sections, &address_map);
@@ -202,6 +257,7 @@ impl Program {
                 let debug_sections = Self::generate_debug_sections(
                     debug_sections,
                     &debug_data,
+                    text_symbols,
                     text_vaddr,
                     &mut section_names,
                     &mut current_offset,
@@ -363,6 +419,7 @@ impl Program {
             let debug_sections = Self::generate_debug_sections(
                 debug_sections,
                 &debug_data,
+                text_symbols,
                 text_vaddr,
                 &mut section_names,
                 &mut current_offset,
@@ -416,6 +473,7 @@ impl Program {
             let debug_sections = Self::generate_debug_sections(
                 debug_sections,
                 &debug_data,
+                text_symbols,
                 text_vaddr,
                 &mut section_names,
                 &mut current_offset,
@@ -439,6 +497,7 @@ impl Program {
 
         // Update section header offset in ELF header. v3 binaries carry no
         // section header table unless debug info is present.
+        Self::link_symbol_table(&mut sections);
         if !arch.is_v3() || has_debug_sections {
             let padding = (8 - (current_offset % 8)) % 8;
             elf_header.e_shoff = current_offset + padding;
@@ -485,17 +544,49 @@ impl Program {
     fn generate_debug_sections(
         parsed_debug_sections: Vec<DebugSection>,
         debug_data: &Option<DebugData>,
+        text_symbols: Vec<TextSymbol>,
         text_vaddr: u64,
         section_names: &mut Vec<String>,
         current_offset: &mut u64,
     ) -> Vec<SectionType> {
-        if let Some(data) = debug_data {
+        // Release builds carry neither debug info nor a symbol table.
+        if debug_data.is_none() && parsed_debug_sections.is_empty() {
+            return Vec::new();
+        }
+        let mut sections = if let Some(data) = debug_data {
             debug::generate_debug_sections(data, text_vaddr, section_names, current_offset)
                 .into_iter()
                 .map(SectionType::Debug)
                 .collect()
         } else {
             reuse_debug_sections(parsed_debug_sections, section_names, current_offset)
+        };
+
+        let (mut symtab, mut strtab) = SymTabSection::new(text_symbols);
+        symtab.set_name_offset(debug::calc_name_offset(section_names));
+        section_names.push(symtab.name().to_string());
+        symtab.set_offset(*current_offset);
+        *current_offset += symtab.size();
+        strtab.set_name_offset(debug::calc_name_offset(section_names));
+        section_names.push(strtab.name().to_string());
+        strtab.set_offset(*current_offset);
+        *current_offset += strtab.size();
+        sections.push(SectionType::SymTab(symtab));
+        sections.push(SectionType::StrTab(strtab));
+        sections
+    }
+
+    /// Points `.symtab` at `.strtab` and its symbols at `.text`, once the
+    /// section order is final.
+    fn link_symbol_table(sections: &mut [SectionType]) {
+        let index_of = |name| sections.iter().position(|section| section.name() == name);
+        let (Some(strtab), Some(text)) = (index_of(".strtab"), index_of(".text")) else {
+            return;
+        };
+        for section in sections.iter_mut() {
+            if let SectionType::SymTab(symtab) = section {
+                symtab.set_indices(strtab as u32, text as u16);
+            }
         }
     }
 
@@ -638,7 +729,7 @@ mod tests {
     fn test_program_relinks_input_debug_info() {
         use {
             crate::debug::sample,
-            object::{Object as _, ObjectSection as _},
+            object::{Object as _, ObjectSection as _, ObjectSymbol as _},
         };
 
         for arch in [SbpfArch::V0, SbpfArch::V3] {
@@ -663,6 +754,37 @@ mod tests {
                 vec![text + sample::H_OUT..text + sample::OUTPUT_TEXT_SIZE],
             );
             assert!(summary.ranges.contains(&h), "{arch:?}: {summary:?}");
+
+            // The symbol table names the functions that are left.
+            let symbol = |name| {
+                elf.symbols()
+                    .find(|symbol| symbol.name() == Ok(name))
+                    .map(|symbol| (symbol.address(), symbol.size(), symbol.kind()))
+            };
+            let function = object::SymbolKind::Text;
+            assert_eq!(symbol("f"), Some((text, 0x20, function)), "{arch:?}");
+            assert_eq!(symbol("g"), None, "{arch:?}");
+            assert_eq!(
+                symbol("h"),
+                Some((text + sample::H_OUT, 8, function)),
+                "{arch:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_release_program_has_no_symbol_table() {
+        use object::{Object as _, ObjectSection as _};
+
+        for arch in [SbpfArch::V0, SbpfArch::V3] {
+            let layout = parse("exit", arch).unwrap();
+            let bytes = Program::from_parse_result(layout, None).emit_bytecode();
+            let elf = object::File::parse(&*bytes).unwrap();
+            assert!(
+                elf.sections()
+                    .all(|section| !matches!(section.name(), Ok(".symtab" | ".strtab"))),
+                "{arch:?}"
+            );
         }
     }
 

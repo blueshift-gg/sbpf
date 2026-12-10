@@ -179,6 +179,7 @@ impl SectionHeader {
     // Section types
     pub const SHT_NULL: u32 = 0;          // Section header table entry unused
     pub const SHT_PROGBITS: u32 = 1;      // Program data
+    pub const SHT_SYMTAB: u32 = 2;        // Symbol table
     pub const SHT_STRTAB: u32 = 3;        // String table
     pub const SHT_NOBITS: u32 = 8;        // Program space with no data (bss)
     pub const SHT_DYNAMIC: u32 = 6;       // Dynamic section

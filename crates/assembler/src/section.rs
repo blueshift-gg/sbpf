@@ -739,6 +739,188 @@ impl DebugSection {
     }
 }
 
+/// A `.symtab` entry for a label in `.text`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextSymbol {
+    pub name: String,
+    /// `STT_FUNC` if true, otherwise `STT_NOTYPE`.
+    pub is_function: bool,
+    /// `STB_GLOBAL` if true, otherwise `STB_LOCAL`.
+    pub is_global: bool,
+    /// Virtual address.
+    pub value: u64,
+    pub size: u64,
+}
+
+/// `.symtab`: names for the functions and labels in `.text`, for debuggers
+/// and profilers. It is not loaded. Its names are in a [`StrTabSection`].
+#[derive(Debug)]
+pub struct SymTabSection {
+    name: String,
+    name_offset: u32,
+    offset: u64,
+    /// Section header indices of `.strtab` and `.text`, set by
+    /// [`Self::set_indices`] once the section order is known.
+    strtab_index: u32,
+    text_index: u16,
+    /// `(st_name, st_info, st_value, st_size)`, locals first, then globals.
+    entries: Vec<(u32, u8, u64, u64)>,
+    local_count: u32,
+}
+
+impl SymTabSection {
+    const ENTRY_SIZE: u64 = 24;
+    const STB_LOCAL: u8 = 0;
+    const STB_GLOBAL: u8 = 1;
+    const STT_NOTYPE: u8 = 0;
+    const STT_FUNC: u8 = 2;
+
+    /// Builds `.symtab` and the `.strtab` holding its names.
+    pub fn new(mut symbols: Vec<TextSymbol>) -> (Self, StrTabSection) {
+        // ELF requires local symbols before global ones.
+        symbols.sort_by_key(|symbol| symbol.is_global);
+        let mut names = vec![0u8];
+        // Index 0 is the reserved null symbol.
+        let mut entries = vec![(0, 0, 0, 0)];
+        for symbol in &symbols {
+            let name = names.len() as u32;
+            names.extend(symbol.name.as_bytes());
+            names.push(0);
+            let binding = if symbol.is_global {
+                Self::STB_GLOBAL
+            } else {
+                Self::STB_LOCAL
+            };
+            let kind = if symbol.is_function {
+                Self::STT_FUNC
+            } else {
+                Self::STT_NOTYPE
+            };
+            entries.push((name, binding << 4 | kind, symbol.value, symbol.size));
+        }
+        let local_count = 1 + symbols.iter().filter(|symbol| !symbol.is_global).count() as u32;
+        let symtab = Self {
+            name: String::from(".symtab"),
+            name_offset: 0,
+            offset: 0,
+            strtab_index: 0,
+            text_index: 0,
+            entries,
+            local_count,
+        };
+        (symtab, StrTabSection::new(".strtab", names))
+    }
+
+    pub fn set_name_offset(&mut self, name_offset: u32) {
+        self.name_offset = name_offset;
+    }
+
+    pub fn set_offset(&mut self, offset: u64) {
+        self.offset = offset;
+    }
+
+    pub fn set_indices(&mut self, strtab_index: u32, text_index: u16) {
+        self.strtab_index = strtab_index;
+        self.text_index = text_index;
+    }
+
+    pub fn section_header_bytecode(&self) -> Vec<u8> {
+        SectionHeader::new(
+            self.name_offset,
+            SectionHeader::SHT_SYMTAB,
+            0,
+            0,
+            self.offset,
+            self.size(),
+            self.strtab_index,
+            self.local_count,
+            8,
+            Self::ENTRY_SIZE,
+        )
+        .bytecode()
+    }
+}
+
+impl Section for SymTabSection {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn size(&self) -> u64 {
+        self.entries.len() as u64 * Self::ENTRY_SIZE
+    }
+
+    fn bytecode(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for (index, &(name, info, value, size)) in self.entries.iter().enumerate() {
+            let section_index = if index == 0 { 0 } else { self.text_index };
+            bytes.extend(DynamicSymbol::new(name, info, 0, section_index, value, size).bytecode());
+        }
+        bytes
+    }
+}
+
+/// A string table that is not loaded, such as `.strtab`.
+#[derive(Debug)]
+pub struct StrTabSection {
+    name: String,
+    name_offset: u32,
+    offset: u64,
+    data: Vec<u8>,
+}
+
+impl StrTabSection {
+    fn new(name: &str, data: Vec<u8>) -> Self {
+        Self {
+            name: name.to_string(),
+            name_offset: 0,
+            offset: 0,
+            data,
+        }
+    }
+
+    pub fn set_name_offset(&mut self, name_offset: u32) {
+        self.name_offset = name_offset;
+    }
+
+    pub fn set_offset(&mut self, offset: u64) {
+        self.offset = offset;
+    }
+
+    pub fn section_header_bytecode(&self) -> Vec<u8> {
+        SectionHeader::new(
+            self.name_offset,
+            SectionHeader::SHT_STRTAB,
+            0,
+            0,
+            self.offset,
+            self.data.len() as u64,
+            0,
+            0,
+            1,
+            0,
+        )
+        .bytecode()
+    }
+}
+
+impl Section for StrTabSection {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Padded to 8 bytes so the next section stays aligned.
+    fn size(&self) -> u64 {
+        (self.data.len() as u64).next_multiple_of(8)
+    }
+
+    fn bytecode(&self) -> Vec<u8> {
+        let mut bytes = self.data.clone();
+        bytes.resize(self.size() as usize, 0);
+        bytes
+    }
+}
+
 #[derive(Debug)]
 pub enum SectionType {
     Code(CodeSection),
@@ -750,6 +932,8 @@ pub enum SectionType {
     Default(NullSection),
     RelDyn(RelDynSection),
     Debug(DebugSection),
+    SymTab(SymTabSection),
+    StrTab(StrTabSection),
 }
 
 impl SectionType {
@@ -764,6 +948,8 @@ impl SectionType {
             SectionType::Default(ds) => &ds.name,
             SectionType::RelDyn(ds) => &ds.name,
             SectionType::Debug(ds) => ds.name(),
+            SectionType::SymTab(ss) => ss.name(),
+            SectionType::StrTab(ss) => ss.name(),
         }
     }
 
@@ -778,6 +964,8 @@ impl SectionType {
             SectionType::Default(ds) => ds.bytecode(),
             SectionType::RelDyn(ds) => ds.bytecode(),
             SectionType::Debug(ds) => ds.bytecode(),
+            SectionType::SymTab(ss) => ss.bytecode(),
+            SectionType::StrTab(ss) => ss.bytecode(),
         }
     }
 
@@ -792,6 +980,8 @@ impl SectionType {
             SectionType::Default(ds) => ds.size(),
             SectionType::RelDyn(ds) => ds.size(),
             SectionType::Debug(ds) => ds.size(),
+            SectionType::SymTab(ss) => ss.size(),
+            SectionType::StrTab(ss) => ss.size(),
         }
     }
 
@@ -806,6 +996,8 @@ impl SectionType {
             SectionType::Default(ds) => ds.section_header_bytecode(),
             SectionType::RelDyn(ds) => ds.section_header_bytecode(),
             SectionType::Debug(ds) => ds.section_header_bytecode(),
+            SectionType::SymTab(ss) => ss.section_header_bytecode(),
+            SectionType::StrTab(ss) => ss.section_header_bytecode(),
         }
     }
 
@@ -820,6 +1012,8 @@ impl SectionType {
             SectionType::RelDyn(ds) => ds.set_offset(offset),
             SectionType::Default(_) => (), // NullSection doesn't need offset
             SectionType::Debug(ds) => ds.set_offset(offset),
+            SectionType::SymTab(ss) => ss.set_offset(offset),
+            SectionType::StrTab(ss) => ss.set_offset(offset),
         }
     }
 
@@ -842,6 +1036,8 @@ impl SectionType {
             SectionType::Default(ns) => ns.offset,
             SectionType::RelDyn(rs) => rs.offset,
             SectionType::Debug(ds) => ds.offset(),
+            SectionType::SymTab(ss) => ss.offset,
+            SectionType::StrTab(ss) => ss.offset,
         }
     }
 }

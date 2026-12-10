@@ -20,7 +20,7 @@ use {
     },
     pest_derive::Parser,
     sbpf_common::{inst_param::Number, instruction::Instruction},
-    std::collections::HashMap,
+    std::collections::{HashMap, HashSet},
 };
 
 #[derive(Parser)]
@@ -81,6 +81,9 @@ pub struct ProgramLayout {
 
     /// Size of `.text` before optimization.
     pub input_text_size: u64,
+
+    /// Labels that start a function.
+    pub function_entries: HashSet<String>,
 
     /// Debug sections from an input object file.
     ///
