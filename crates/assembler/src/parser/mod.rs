@@ -86,9 +86,8 @@ pub struct ProgramLayout {
     ///
     /// Their DWARF addresses `.text` at [`Self::text_vaddr`] plus an
     /// instruction's offset before optimization (its `origin`), and
-    /// `.rodata` where an unoptimized build places it: at
-    /// [`Self::rodata_vaddr`] on v3, directly after the unoptimized `.text`
-    /// on v0. `Program::from_parse_result` maps both to the emitted layout.
+    /// `.rodata` at [`Self::input_rodata_vaddr`]. `Program::from_parse_result`
+    /// maps both to the emitted layout.
     pub debug_sections: Vec<DebugSection>,
 }
 

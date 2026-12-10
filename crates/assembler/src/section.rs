@@ -694,6 +694,10 @@ impl DebugSection {
         (raw + padding) as u64
     }
 
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+
     pub fn bytecode(&self) -> Vec<u8> {
         let mut bytes = self.data.clone();
         while !bytes.len().is_multiple_of(8) {

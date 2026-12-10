@@ -1,3 +1,8 @@
+mod map;
+mod relink;
+#[cfg(test)]
+pub(crate) mod sample;
+
 use {
     crate::section::{DebugSection, SectionType},
     gimli::{
@@ -7,6 +12,7 @@ use {
         write::{Address, AttributeValue, DwarfUnit, EndianVec, LineProgram, LineString, Sections},
     },
 };
+pub use {map::AddressMap, relink::relink_dwarf};
 
 const SBPF_INSTRUCTION_LENGTH: u8 = 8;
 
@@ -191,6 +197,19 @@ fn generate_dwarf_sections(
     let mut sections = Sections::new(EndianVec::new(LittleEndian));
     dwarf.write(&mut sections).expect("Failed to write DWARF");
     sections
+}
+
+/// Relinks debug sections from an input object file for the emitted program.
+/// Debug info is optional, so DWARF that cannot be relinked is left out with
+/// a warning instead of failing the build.
+pub fn relink_debug_sections(sections: Vec<DebugSection>, map: &AddressMap) -> Vec<DebugSection> {
+    if sections.is_empty() {
+        return sections;
+    }
+    relink_dwarf(&sections, map).unwrap_or_else(|error| {
+        eprintln!("debug info is omitted: failed to relink DWARF: {error}");
+        Vec::new()
+    })
 }
 
 /// The Solana loader rejects a v0 program whose section header table names a

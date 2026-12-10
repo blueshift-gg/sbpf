@@ -1,6 +1,6 @@
 use {
     crate::{
-        debug::{self, DebugData, reuse_debug_sections},
+        debug::{self, AddressMap, DebugData, relink_debug_sections, reuse_debug_sections},
         dynsym::{DynamicSymbol, RelDyn, RelocationType},
         header::{ElfHeader, ProgramHeader},
         parser::ProgramLayout,
@@ -58,12 +58,23 @@ impl ProgramLayout {
             self.text_vaddr() + self.code_section.size()
         }
     }
+
+    /// Virtual address of `.rodata` in [`Self::debug_sections`]: where a build
+    /// without optimization would place it.
+    pub fn input_rodata_vaddr(&self) -> u64 {
+        if self.arch.is_v3() {
+            self.rodata_vaddr()
+        } else {
+            self.text_vaddr() + self.input_text_size
+        }
+    }
 }
 
 impl Program {
     pub fn from_parse_result(layout: ProgramLayout, debug_data: Option<DebugData>) -> Self {
         let ph_count = layout.program_header_count();
         let text_vaddr = layout.text_vaddr();
+        let address_map = AddressMap::new(&layout);
         let ProgramLayout {
             code_section,
             data_section,
@@ -74,6 +85,7 @@ impl Program {
             input_text_size: _,
             debug_sections,
         } = layout;
+        let debug_sections = relink_debug_sections(debug_sections, &address_map);
 
         let mut elf_header = ElfHeader::new();
         let mut program_headers = None;
@@ -619,6 +631,38 @@ mod tests {
                     assert_eq!(address(".rodata"), rodata_vaddr);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn test_program_relinks_input_debug_info() {
+        use {
+            crate::debug::sample,
+            object::{Object as _, ObjectSection as _},
+        };
+
+        for arch in [SbpfArch::V0, SbpfArch::V3] {
+            let mut layout = sample::layout(arch);
+            let text = layout.text_vaddr();
+            layout.debug_sections = sample::input_dwarf(4, &layout);
+
+            let bytes = Program::from_parse_result(layout, None).emit_bytecode();
+
+            let elf = object::File::parse(&*bytes).unwrap();
+            let sections: Vec<DebugSection> = elf
+                .sections()
+                .filter_map(|section| {
+                    let name = section.name().ok()?.strip_prefix(".debug_")?;
+                    let data = section.data().unwrap().to_vec();
+                    Some(DebugSection::new(&format!(".debug_{name}"), 0, data))
+                })
+                .collect();
+            let summary = sample::summarize(&sections);
+            let h = (
+                "h".to_string(),
+                vec![text + sample::H_OUT..text + sample::OUTPUT_TEXT_SIZE],
+            );
+            assert!(summary.ranges.contains(&h), "{arch:?}: {summary:?}");
         }
     }
 
