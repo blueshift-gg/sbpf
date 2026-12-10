@@ -71,6 +71,7 @@ impl Program {
             relocation_data,
             prog_is_static,
             arch,
+            input_text_size: _,
             debug_sections,
         } = layout;
 

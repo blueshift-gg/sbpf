@@ -862,6 +862,7 @@ mod tests {
         let nodes = vec![ASTNode::Instruction {
             instruction: inst,
             offset: 0,
+            origin: None,
         }];
 
         let section = CodeSection::new(nodes, 8);
@@ -882,6 +883,7 @@ mod tests {
         let nodes = vec![ASTNode::Instruction {
             instruction: inst,
             offset: 0,
+            origin: None,
         }];
 
         let section = CodeSection::new(nodes, 8);
@@ -1028,6 +1030,7 @@ mod tests {
             vec![ASTNode::Instruction {
                 instruction: inst,
                 offset: 0,
+                origin: None,
             }],
             8,
         );

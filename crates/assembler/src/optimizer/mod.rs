@@ -103,7 +103,8 @@ pub(crate) fn cfg_for_ast(ast: &AST) -> Cfg {
 /// - labels and instructions no longer in the CFG (e.g. removed functions) are
 ///   dropped;
 /// - each instruction takes its CFG node's current form, followed by any
-///   instructions a pass inserted after it;
+///   instructions a pass inserted after it, all sharing the source
+///   instruction's origin;
 /// - every other node (e.g. `GlobalDecl`) is kept as is.
 pub(crate) fn write_cfg_to_ast(ast: &mut AST, cfg: &Cfg) {
     let live: HashSet<usize> = cfg
@@ -140,13 +141,14 @@ pub(crate) fn write_cfg_to_ast(ast: &mut AST, cfg: &Cfg) {
         .enumerate()
         .flat_map(|(idx, node)| match node {
             ASTNode::Label { .. } if !live.contains(&idx) => vec![],
-            ASTNode::Instruction { .. } => rewritten
+            ASTNode::Instruction { origin, .. } => rewritten
                 .remove(&idx)
                 .unwrap_or_default()
                 .into_iter()
                 .map(|instruction| ASTNode::Instruction {
                     instruction,
                     offset: 0,
+                    origin,
                 })
                 .collect(),
             node => vec![node],
@@ -168,6 +170,7 @@ pub fn assign_offsets(ast: &mut AST) {
             ASTNode::Instruction {
                 instruction,
                 offset,
+                ..
             } => {
                 *offset = text_offset;
                 let size = instruction.get_size();
@@ -289,14 +292,14 @@ mod tests {
         assert_eq!(ast.nodes.len(), 5);
         assert!(matches!(
             &ast.nodes[1],
-            ASTNode::Instruction { instruction, offset }
+            ASTNode::Instruction { instruction, offset, .. }
                 if instruction.opcode == Opcode::Ja
                     && instruction.off == Some(Either::Left("target".to_string()))
                     && *offset == 0
         ));
         assert!(matches!(
             &ast.nodes[2],
-            ASTNode::Instruction { instruction, offset }
+            ASTNode::Instruction { instruction, offset, .. }
                 if instruction.opcode == Opcode::Mov64Imm && *offset == 8
         ));
         assert!(matches!(
@@ -305,7 +308,7 @@ mod tests {
         ));
         assert!(matches!(
             &ast.nodes[4],
-            ASTNode::Instruction { instruction, offset }
+            ASTNode::Instruction { instruction, offset, .. }
                 if instruction.opcode == Opcode::Exit && *offset == 16
         ));
     }
@@ -521,6 +524,7 @@ mod tests {
                 span: 0..0,
             },
             offset: 0,
+            origin: None,
         }
     }
 
@@ -550,6 +554,7 @@ mod tests {
                 ASTNode::Instruction {
                     instruction,
                     offset,
+                    ..
                 } => Some((instruction.opcode.to_string(), *offset)),
                 _ => None,
             })
@@ -694,6 +699,57 @@ mod tests {
         }
     }
 
+    #[test]
+    fn test_build_program_traces_instructions_to_their_origin() {
+        let mut ast = AST::new();
+        for name in ["entrypoint", "dead", "live"] {
+            ast.add_function_entry(name.to_string());
+        }
+        ast.nodes = vec![
+            label_node("entrypoint", 0),
+            alu_node(Opcode::Add32Reg, 1, Some(2), None),
+            alu_node(Opcode::Lsh64Imm, 1, None, Some(1)),
+            alu_node(Opcode::Mov64Reg, 0, Some(1), None),
+            call_node("live", 0),
+            instruction_node(Opcode::Exit, None, 0, None),
+            label_node("live", 0),
+            instruction_node(Opcode::Exit, None, 0, None),
+            label_node("dead", 0),
+            instruction_node(Opcode::Exit, None, 0, None),
+        ];
+        assign_offsets(&mut ast);
+
+        let layout = build_program(ast, SbpfArch::V3, OptimizationConfig::enabled()).unwrap();
+
+        let traced: Vec<(String, u64, Option<u64>)> = layout
+            .code_section
+            .get_nodes()
+            .iter()
+            .filter_map(|node| match node {
+                ASTNode::Instruction {
+                    instruction,
+                    offset,
+                    origin,
+                } => Some((instruction.opcode.to_string(), *offset, *origin)),
+                _ => None,
+            })
+            .collect();
+        let expected = [
+            ("add32", 0, Some(0)),
+            // The fix-up shares the origin of the instruction it follows.
+            ("mov32", 8, Some(0)),
+            ("lsh64", 16, Some(8)),
+            ("mov64", 24, Some(16)),
+            ("call", 32, Some(24)),
+            ("exit", 40, Some(32)),
+            // `live` moves down by the inserted fix-up; `dead` (origin 48) is gone.
+            ("exit", 48, Some(40)),
+        ]
+        .map(|(op, offset, origin)| (op.to_string(), offset, origin));
+        assert_eq!(traced, expected);
+        assert_eq!(layout.input_text_size, 56);
+    }
+
     fn label_node(name: &str, offset: u64) -> ASTNode {
         ASTNode::Label {
             label: Label {
@@ -720,6 +776,7 @@ mod tests {
                 span: 0..0,
             },
             offset,
+            origin: None,
         }
     }
 
@@ -734,6 +791,7 @@ mod tests {
                 span: 0..0,
             },
             offset,
+            origin: None,
         }
     }
 }

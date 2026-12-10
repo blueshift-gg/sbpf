@@ -79,7 +79,16 @@ pub struct ProgramLayout {
 
     pub arch: SbpfArch,
 
-    // Debug sections we came across while byteparsing
+    /// Size of `.text` before optimization.
+    pub input_text_size: u64,
+
+    /// Debug sections from an input object file.
+    ///
+    /// Their DWARF addresses `.text` at [`Self::text_vaddr`] plus an
+    /// instruction's offset before optimization (its `origin`), and
+    /// `.rodata` where an unoptimized build places it: at
+    /// [`Self::rodata_vaddr`] on v3, directly after the unoptimized `.text`
+    /// on v0. `Program::from_parse_result` maps both to the emitted layout.
     pub debug_sections: Vec<DebugSection>,
 }
 
@@ -460,6 +469,7 @@ fn process_statement(pair: Pair<Rule>, ctx: &mut ParseContext) {
                             ctx.ast.nodes.push(ASTNode::Instruction {
                                 instruction,
                                 offset: ctx.text_offset,
+                                origin: None,
                             });
                             ctx.text_offset += size;
                         }
@@ -592,6 +602,7 @@ fn process_label(pair: Pair<Rule>, ctx: &mut ParseContext) {
                         ctx.ast.nodes.push(ASTNode::Instruction {
                             instruction,
                             offset: ctx.text_offset,
+                            origin: None,
                         });
                         ctx.text_offset += size;
                     }

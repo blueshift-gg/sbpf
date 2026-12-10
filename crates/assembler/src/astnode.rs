@@ -34,6 +34,11 @@ pub enum ASTNode {
     Instruction {
         instruction: Instruction,
         offset: u64,
+        /// Offset this instruction had before optimization, set by
+        /// `build_program`. Instructions a pass inserts share the origin of
+        /// the instruction they follow, so debug info can map old addresses
+        /// to new ones.
+        origin: Option<u64>,
     },
 }
 
@@ -487,6 +492,7 @@ mod tests {
         let node = ASTNode::Instruction {
             instruction: inst,
             offset: 0,
+            origin: None,
         };
 
         let bytecode = node.bytecode();

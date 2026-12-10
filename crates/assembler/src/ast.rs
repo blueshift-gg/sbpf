@@ -186,6 +186,8 @@ pub fn build_program(
     arch: SbpfArch,
     optimization: OptimizationConfig,
 ) -> Result<ProgramLayout, Vec<CompileError>> {
+    let input_text_size = ast.text_size;
+    record_instruction_origins(&mut ast);
     let optimization = run_optimizations(&mut ast, &optimization);
     let mut errors = optimization.errors;
 
@@ -228,8 +230,19 @@ pub fn build_program(
             relocation_data: label_resolution.relocations,
             prog_is_static: program_is_static,
             arch,
+            input_text_size,
             debug_sections: Vec::default(),
         })
+    }
+}
+
+/// Records each instruction's offset as its origin, so that the layout the
+/// optimizer produces can be traced back to the input layout.
+fn record_instruction_origins(ast: &mut AST) {
+    for node in &mut ast.nodes {
+        if let ASTNode::Instruction { offset, origin, .. } = node {
+            *origin = Some(*offset);
+        }
     }
 }
 
@@ -332,6 +345,7 @@ fn resolve_label_references(
         if let ASTNode::Instruction {
             instruction: inst,
             offset,
+            ..
         } = node
             && inst.is_syscall()
             && let Some(Either::Left(syscall_name)) = &inst.imm
@@ -727,7 +741,7 @@ mod tests {
         );
         assert!(matches!(
             &nodes[1],
-            ASTNode::Instruction { instruction, offset }
+            ASTNode::Instruction { instruction, offset, .. }
                 if instruction.opcode == Opcode::Call
                     && instruction.src == Some(Register { n: 1 })
                     && instruction.imm == Some(Either::Right(Number::Int(1)))
@@ -947,6 +961,7 @@ mod tests {
                     span: 0..8,
                 },
                 offset: 0,
+                origin: None,
             },
             instruction_node(Opcode::Exit, 8, None, None),
         ];
@@ -1024,6 +1039,7 @@ mod tests {
                 span: 0..0,
             },
             offset,
+            origin: None,
         }
     }
 
@@ -1038,6 +1054,7 @@ mod tests {
                 span: 0..0,
             },
             offset,
+            origin: None,
         }
     }
 
