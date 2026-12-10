@@ -1,4 +1,5 @@
 use {
+    super::common::deploy_dir,
     anyhow::{Error, Result},
     clap::{Args, ValueEnum},
     codespan_reporting::{
@@ -14,7 +15,7 @@ use {
     std::{
         collections::HashMap,
         fs::{self, create_dir_all},
-        path::Path,
+        path::{Path, PathBuf},
         time::Instant,
     },
     termcolor::{ColorChoice, StandardStream},
@@ -168,7 +169,7 @@ fn build_expansion_notes(origin: &SourceOrigin, registry: &FileRegistry, notes: 
 }
 
 // Function to compile assembly with preprocessing (includes + macros)
-fn compile_assembly(src: &str, deploy: &str, debug: bool, arch: SbpfArch) -> Result<()> {
+fn compile_assembly(src: &str, deploy: &Path, debug: bool, arch: SbpfArch) -> Result<()> {
     let source_code = std::fs::read_to_string(src)
         .map_err(|e| Error::msg(format!("Failed to read '{}': {}", src, e)))?;
 
@@ -212,7 +213,7 @@ fn compile_assembly(src: &str, deploy: &str, debug: bool, arch: SbpfArch) -> Res
     let file_name = Path::new(src).file_name().unwrap();
 
     // write bytecode to <filename>.so or <deploypath>/<filename>.so
-    let output_path = Path::new(deploy).join(file_name).with_extension("so");
+    let output_path = deploy.join(file_name).with_extension("so");
 
     std::fs::write(output_path, bytecode)?;
     Ok(())
@@ -237,7 +238,7 @@ fn has_keypair_file(dir: &Path) -> bool {
     }
 }
 
-fn compile_result(path: &str, deploy: &str, debug: bool, arch: SbpfArch) -> Result<()> {
+fn compile_result(path: &str, deploy: &Path, debug: bool, arch: SbpfArch) -> Result<()> {
     println!(
         "⚡️ Building \"{}\"{}",
         path,
@@ -256,22 +257,23 @@ fn compile_result(path: &str, deploy: &str, debug: bool, arch: SbpfArch) -> Resu
 
 pub fn build(args: BuildArgs) -> Result<()> {
     let is_local_build = args.input.is_some();
-    let deploy = args
-        .deploy_dir
-        .as_deref()
-        .unwrap_or(if is_local_build { "." } else { "deploy" });
+    let deploy = match args.deploy_dir {
+        Some(dir) => PathBuf::from(dir),
+        None if is_local_build => PathBuf::from("."),
+        None => deploy_dir(Path::new("."))?,
+    };
 
     // Create necessary directories
-    create_dir_all(deploy)?;
+    create_dir_all(&deploy)?;
 
     if is_local_build {
-        compile_result(&args.input.unwrap(), deploy, args.debug, args.arch.into())?;
+        compile_result(&args.input.unwrap(), &deploy, args.debug, args.arch.into())?;
     } else {
         // Set src/out directory
         let src = "src";
 
         // Check if keypair file exists. If not, create one.
-        let deploy_path = Path::new(deploy);
+        let deploy_path = deploy.as_path();
         if !has_keypair_file(deploy_path) {
             let project_path = std::env::current_dir()?;
             let project_name = project_path
@@ -304,7 +306,7 @@ pub fn build(args: BuildArgs) -> Result<()> {
             {
                 let asm_file = format!("{}/{}/{}.s", src, subdir, subdir);
                 if Path::new(&asm_file).exists() {
-                    compile_result(&asm_file, deploy, args.debug, args.arch.into())?;
+                    compile_result(&asm_file, &deploy, args.debug, args.arch.into())?;
                 }
             }
         }

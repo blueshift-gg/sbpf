@@ -1,9 +1,42 @@
-use serde::Deserialize;
+use {
+    anyhow::{Result, bail},
+    serde::Deserialize,
+    std::{
+        env,
+        path::{Path, PathBuf},
+        process::Command,
+    },
+};
 
 #[derive(Deserialize, Debug)]
 pub struct SolanaConfig {
     pub releases_dir: String,
     pub active_release_dir: String,
+}
+
+/// `deploy` in Cargo's target directory, as with `cargo build-sbf`.
+pub fn deploy_dir(project: &Path) -> Result<PathBuf> {
+    if !project.join("Cargo.toml").exists() {
+        let target = env::var_os("CARGO_TARGET_DIR").map_or_else(|| "target".into(), PathBuf::from);
+        return Ok(project.join(target).join("deploy"));
+    }
+
+    #[derive(Deserialize)]
+    struct Metadata {
+        target_directory: PathBuf,
+    }
+    let output = Command::new("cargo")
+        .args(["metadata", "--format-version", "1", "--no-deps"])
+        .current_dir(project)
+        .output()?;
+    if !output.status.success() {
+        bail!(
+            "cargo metadata failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let metadata: Metadata = serde_json::from_slice(&output.stdout)?;
+    Ok(metadata.target_directory.join("deploy"))
 }
 
 pub const PROGRAM: &str = r#".globl entrypoint
@@ -47,7 +80,6 @@ pub const README: &str = r#"# default_project_name
 Created with [sbpf](https://github.com/blueshift-gg/sbpf)"#;
 
 pub const GITIGNORE: &str = r#"build/**/*
-deploy/**/*
 node_modules
 .sbpf
 .DS_Store
@@ -83,7 +115,7 @@ pub const PACKAGE_JSON: &str = r#"{
 
 pub const TS_TESTS: &str = r#"
 import { Connection, Keypair, Transaction, TransactionInstruction } from "@solana/web3.js"
-import programSeed from "../deploy/default_project_name-keypair.json"
+import programSeed from "../target/deploy/default_project_name-keypair.json"
 
 const programKeypair = Keypair.fromSecretKey(new Uint8Array(programSeed))
 const program = programKeypair.publicKey
@@ -160,9 +192,8 @@ serde_json = "{{SERDE_JSON_VERSION}}"
 solana-account = "{{SOLANA_ACCOUNT_VERSION}}"
 solana-address = "{{SOLANA_ADDRESS_VERSION}}"
 solana-instruction = "{{SOLANA_INSTRUCTION_VERSION}}"
-
-[features]
-test-sbf = []"#;
+# mollusk-svm 0.18 does not build with solana-svm 4.5.
+solana-svm = "~4.4""#;
 
 pub const RUST_TESTS: &str = r#"#[cfg(test)]
 mod tests {
@@ -172,7 +203,8 @@ mod tests {
 
     #[test]
     fn test_hello_world() {
-        let keypair_json = std::fs::read("deploy/default_project_name-keypair.json")
+        let deploy_dir = std::env::var("SBF_OUT_DIR").unwrap_or_else(|_| "target/deploy".into());
+        let keypair_json = std::fs::read(format!("{deploy_dir}/default_project_name-keypair.json"))
             .expect("failed to read the program keypair file");
         let keypair_bytes: Vec<u8> = serde_json::from_slice(&keypair_json)
             .unwrap_or_else(|_| panic!("program keypair file must contain a JSON array of bytes"));
@@ -188,7 +220,7 @@ mod tests {
             vec![]
         );
 
-        let mollusk = Mollusk::new(&program_id, "deploy/default_project_name");
+        let mollusk = Mollusk::new(&program_id, "default_project_name");
 
         let result = mollusk.process_and_validate_instruction(
             &instruction,

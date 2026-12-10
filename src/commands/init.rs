@@ -1,6 +1,7 @@
 use {
     super::common::{
         CARGO_TOML, GITIGNORE, PACKAGE_JSON, PROGRAM, README, RUST_TESTS, TS_TESTS, TSCONFIG,
+        deploy_dir,
     },
     anyhow::{Error, Result},
     clap::Args,
@@ -63,7 +64,6 @@ pub fn init(args: InitArgs) -> Result<(), Error> {
     if !project_path.exists() {
         fs::create_dir_all(&project_path)?;
         fs::create_dir_all(project_path.join("src").join(&project_name))?;
-        fs::create_dir_all(project_path.join("deploy"))?;
 
         fs::write(
             project_path.join("README.md"),
@@ -77,14 +77,6 @@ pub fn init(args: InitArgs) -> Result<(), Error> {
                 .join(&project_name)
                 .join(format!("{}.s", project_name)),
             PROGRAM,
-        )?;
-
-        let mut rng = rand::rng();
-        fs::write(
-            project_path
-                .join("deploy")
-                .join(format!("{}-keypair.json", project_name)),
-            serde_json::json!(SigningKey::generate(&mut rng).to_keypair_bytes()[..]).to_string(),
         )?;
 
         if args.ts_tests {
@@ -121,6 +113,15 @@ pub fn init(args: InitArgs) -> Result<(), Error> {
                     .replace("{{SOLANA_INSTRUCTION_VERSION}}", SOLANA_INSTRUCTION_VERSION),
             )?;
         }
+
+        // After Cargo.toml, so the keypair lands in Cargo's target directory.
+        let deploy = deploy_dir(&project_path)?;
+        fs::create_dir_all(&deploy)?;
+        let mut rng = rand::rng();
+        fs::write(
+            deploy.join(format!("{}-keypair.json", project_name)),
+            serde_json::json!(SigningKey::generate(&mut rng).to_keypair_bytes()[..]).to_string(),
+        )?;
 
         println!(
             "✅ Project '{}' initialized successfully with {} tests",

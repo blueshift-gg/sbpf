@@ -1,4 +1,5 @@
 use {
+    super::common::deploy_dir,
     anyhow::{Error, Result},
     std::{fs, io, path::Path, process::Command},
 };
@@ -6,7 +7,7 @@ use {
 pub fn test() -> Result<(), Error> {
     println!("🧪 Running tests");
 
-    let deploy_dir = Path::new("deploy");
+    let deploy_dir = deploy_dir(Path::new("."))?;
 
     fn has_so_files(dir: &Path) -> bool {
         if dir.exists() && dir.is_dir() {
@@ -26,8 +27,11 @@ pub fn test() -> Result<(), Error> {
         }
     }
 
-    if !has_so_files(deploy_dir) {
-        println!("🔄 No .so files found in 'deploy' directory. Running build...");
+    if !has_so_files(&deploy_dir) {
+        println!(
+            "🔄 No .so files found in '{}'. Running build...",
+            deploy_dir.display()
+        );
         crate::commands::build::build(crate::commands::build::BuildArgs::default())?;
     }
 
@@ -36,10 +40,12 @@ pub fn test() -> Result<(), Error> {
 
     match (has_cargo, has_package_json) {
         (true, _) => {
+            // Mollusk finds programs in SBF_OUT_DIR, as with `cargo test-sbf`.
             let output = Command::new("cargo")
-                .arg("test-sbf")
+                .arg("test")
                 .arg("--")
                 .arg("--nocapture")
+                .env("SBF_OUT_DIR", fs::canonicalize(&deploy_dir)?)
                 .env("RUST_BACKTRACE", "1")
                 .status()?;
 

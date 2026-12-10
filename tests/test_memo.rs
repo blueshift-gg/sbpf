@@ -1,7 +1,7 @@
 mod utils;
 
 use utils::{
-    TestEnv, init_project, run_build, update_assembly_file, verify_project_structure,
+    TestEnv, init_project, run_build, run_tests, update_assembly_file, verify_project_structure,
     verify_so_files,
 };
 
@@ -22,7 +22,7 @@ fn test_memo_project_e2e() {
     verify_so_files(&env);
 
     // Step 5: Run tests
-    // run_tests(&env);
+    run_tests(&env);
 
     // Step 6: Clean up
     env.cleanup();
@@ -60,7 +60,7 @@ entrypoint:
     verify_so_files(&env);
 
     // Step 6: Run tests
-    // run_tests(&env);
+    run_tests(&env);
 
     // Step 7: Clean up
     env.cleanup();

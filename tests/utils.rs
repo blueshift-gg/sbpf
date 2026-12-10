@@ -80,7 +80,9 @@ impl TestEnv {
 
 /// Run a command and return the output, panicking on failure
 pub fn run_command(cmd: &mut Command, operation_name: &str) -> Output {
+    // Keep the generated projects out of this repo's target directory.
     let output = cmd
+        .env_remove("CARGO_TARGET_DIR")
         .output()
         .unwrap_or_else(|_| panic!("Failed to execute {}", operation_name));
 
@@ -124,8 +126,8 @@ pub fn verify_project_structure(env: &TestEnv, project_name: &str) {
         "src directory should exist"
     );
     assert!(
-        project_dir.join("deploy").exists(),
-        "deploy directory should exist"
+        project_dir.join("target/deploy").exists(),
+        "target/deploy directory should exist"
     );
     assert!(
         project_dir.join(format!("src/{}", project_name)).exists(),
@@ -164,8 +166,8 @@ pub fn run_build(env: &TestEnv) {
 
 /// Verify that .so files were created in the deploy directory
 pub fn verify_so_files(env: &TestEnv) {
-    let deploy_dir = env.project_dir.join("deploy");
-    assert!(deploy_dir.exists(), "deploy directory should exist");
+    let deploy_dir = env.project_dir.join("target/deploy");
+    assert!(deploy_dir.exists(), "target/deploy directory should exist");
 
     let so_files: Vec<_> = fs::read_dir(&deploy_dir)
         .expect("Failed to read deploy directory")
@@ -188,7 +190,6 @@ pub fn verify_so_files(env: &TestEnv) {
 }
 
 /// Run tests on the project
-#[allow(dead_code)]
 pub fn run_tests(env: &TestEnv) {
     println!("Step 4: Running tests...");
 
