@@ -206,6 +206,19 @@ impl Program {
 
         // Build syscall map
         let syscall_map = self.build_syscall_map(text_section_offset);
+        let function_call_map = self.build_function_call_map(text_section_offset);
+
+        let text_sh_addr = self
+            .section_headers
+            .iter()
+            .find(|h| {
+                self.section_header_entries
+                    .iter()
+                    .any(|e| e.label.eq(".text\0") && e.offset == h.sh_offset as usize)
+            })
+            .map(|h| h.sh_addr)
+            .unwrap_or(0);
+        let text_end_addr = text_sh_addr + text_section.data.len() as u64;
 
         let data = &text_section.data;
         if !data.len().is_multiple_of(8) {
@@ -286,6 +299,19 @@ impl Program {
                 ix.imm = Some(Either::Left(syscall_name.clone()));
             }
 
+            // A call relocated against a function defined in this program is a
+            // bpf-to-bpf call, so make it relative to its target like any other.
+            if ix.opcode == Opcode::Call
+                && let Some(Either::Right(Number::Int(-1))) = ix.imm
+                && let Some(&addr) = function_call_map.get(&(pos as u64))
+                && addr >= text_sh_addr
+                && addr < text_end_addr
+                && (addr - text_sh_addr).is_multiple_of(8)
+            {
+                let target_slot = ((addr - text_sh_addr) / 8) as i64;
+                ix.imm = Some(Either::Right(Number::Int(target_slot - slot as i64 - 1)));
+            }
+
             idx_to_slot.push(slot);
 
             if ix.opcode == Opcode::Lddw {
@@ -303,18 +329,6 @@ impl Program {
         for (idx, &slot) in idx_to_slot.iter().enumerate() {
             slot_to_idx[slot] = idx;
         }
-
-        let text_sh_addr = self
-            .section_headers
-            .iter()
-            .find(|h| {
-                self.section_header_entries
-                    .iter()
-                    .any(|e| e.label.eq(".text\0") && e.offset == h.sh_offset as usize)
-            })
-            .map(|h| h.sh_addr)
-            .unwrap_or(0);
-        let text_end_addr = text_sh_addr + text_section.data.len() as u64;
 
         let mut rodata_refs = BTreeSet::new();
 
@@ -423,6 +437,19 @@ impl Program {
                     let relative_pos = r.relative_offset(text_section_offset);
                     (relative_pos, name.clone())
                 })
+            })
+            .collect()
+    }
+
+    /// Build a hashmap where:
+    /// - key: relative position within .text section
+    /// - value: address of the called function defined in this program
+    fn build_function_call_map(&self, text_section_offset: u64) -> HashMap<u64, u64> {
+        self.relocations
+            .iter()
+            .filter_map(|r| {
+                r.function_address
+                    .map(|addr| (r.relative_offset(text_section_offset), addr))
             })
             .collect()
     }
@@ -832,6 +859,64 @@ mod tests {
         let lddw = parsed.value.instructions[0].as_ref().unwrap_left();
         let expected = sbpf_common::inst_param::Number::Int(0x80);
         assert_eq!(lddw.imm, Some(either::Either::Right(expected)));
+    }
+
+    #[test]
+    fn test_to_ixs_call_to_exported_function() {
+        // __attribute__((noinline)) void helper(unsigned long x) { sol_log_64_(x, 0, 0, 0, 0); }
+        // unsigned long entrypoint(const unsigned char *input) { helper(42); return 0; }
+        //
+        // Built with platform-tools clang and ld.lld -shared. `helper` is exported,
+        // so its call goes through .dynsym with an R_BPF_64_32 relocation like a
+        // syscall, but the symbol is a function defined in .text.
+        let elf_bytes = hex!(
+            "7f454c460201010000000000000000000300f7000100000050010000000000004000000000000000"
+            "e8020000000000000000000040003800030040000700060001000000050000002001000000000000"
+            "20010000000000002001000000000000500000000000000050000000000000000010000000000000"
+            "0100000004000000100200000000000010020000000000001002000000000000a000000000000000"
+            "a0000000000000000010000000000000020000000600000070010000000000007001000000000000"
+            "7001000000000000a000000000000000a00000000000000008000000000000000000000000000000"
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000"
+            "0000000000000000b702000000000000b703000000000000b704000000000000b705000000000000"
+            "85100000ffffffff9500000000000000b70100002a00000085100000ffffffffb700000000000000"
+            "95000000000000001e00000000000000040000000000000011000000000000009002000000000000"
+            "12000000000000002000000000000000130000000000000010000000000000000600000000000000"
+            "10020000000000000b00000000000000180000000000000005000000000000007002000000000000"
+            "0a000000000000001f00000000000000160000000000000000000000000000000000000000000000"
+            "00000000000000000000000000000000000000000000000000000000000000000100000012000100"
+            "20010000000000003000000000000000080000001000000000000000000000000000000000000000"
+            "1400000012000100500100000000000020000000000000000068656c70657200736f6c5f6c6f675f"
+            "36345f00656e747279706f696e74000058010000000000000a000000010000004001000000000000"
+            "0a00000002000000002e74657874002e64796e737472002e72656c2e64796e002e64796e73796d00"
+            "2e64796e616d6963002e736873747274616200000000000000000000000000000000000000000000"
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000"
+            "00000000000000000100000001000000060000000000000020010000000000002001000000000000"
+            "50000000000000000000000000000000080000000000000000000000000000002000000006000000"
+            "030000000000000070010000000000007001000000000000a0000000000000000400000000000000"
+            "08000000000000001000000000000000180000000b00000002000000000000001002000000000000"
+            "10020000000000006000000000000000040000000100000008000000000000001800000000000000"
+            "07000000030000000200000000000000700200000000000070020000000000001f00000000000000"
+            "0000000000000000010000000000000000000000000000000f000000090000000200000000000000"
+            "90020000000000009002000000000000200000000000000003000000000000000800000000000000"
+            "1000000000000000290000000300000000000000000000000000000000000000b002000000000000"
+            "3300000000000000000000000000000001000000000000000000000000000000"
+        );
+
+        let parsed = Program::from_bytes(&elf_bytes).unwrap().to_ixs().unwrap();
+        assert!(parsed.errors.is_empty());
+        let ixs = parsed.value.instructions;
+        assert_eq!(ixs.len(), 10);
+
+        let syscall = ixs[4].as_ref().unwrap_left();
+        assert_eq!(
+            syscall.imm,
+            Some(either::Either::Left("sol_log_64_".to_string()))
+        );
+
+        // `call helper` at index 7 targets index 0.
+        let call = ixs[7].as_ref().unwrap_left();
+        let expected = sbpf_common::inst_param::Number::Int(-8);
+        assert_eq!(call.imm, Some(either::Either::Right(expected)));
     }
 
     #[test]
