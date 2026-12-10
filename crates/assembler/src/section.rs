@@ -745,14 +745,7 @@ pub enum SectionType {
     DynSym(DynSymSection),
     Default(NullSection),
     RelDyn(RelDynSection),
-    DebugAbbrev(DebugSection),
-    DebugInfo(DebugSection),
-    DebugLine(DebugSection),
-    DebugLineStr(DebugSection),
-    DebugStr(DebugSection),
-    DebugFrame(DebugSection),
-    DebugLoc(DebugSection),
-    DebugRanges(DebugSection),
+    Debug(DebugSection),
 }
 
 impl SectionType {
@@ -766,14 +759,7 @@ impl SectionType {
             SectionType::DynSym(ds) => &ds.name,
             SectionType::Default(ds) => &ds.name,
             SectionType::RelDyn(ds) => &ds.name,
-            SectionType::DebugAbbrev(ds) => ds.name(),
-            SectionType::DebugInfo(ds) => ds.name(),
-            SectionType::DebugLine(ds) => ds.name(),
-            SectionType::DebugLineStr(ds) => ds.name(),
-            SectionType::DebugStr(ds) => ds.name(),
-            SectionType::DebugFrame(ds) => ds.name(),
-            SectionType::DebugLoc(ds) => ds.name(),
-            SectionType::DebugRanges(ds) => ds.name(),
+            SectionType::Debug(ds) => ds.name(),
         }
     }
 
@@ -787,14 +773,7 @@ impl SectionType {
             SectionType::DynSym(ds) => ds.bytecode(),
             SectionType::Default(ds) => ds.bytecode(),
             SectionType::RelDyn(ds) => ds.bytecode(),
-            SectionType::DebugAbbrev(ds) => ds.bytecode(),
-            SectionType::DebugInfo(ds) => ds.bytecode(),
-            SectionType::DebugLine(ds) => ds.bytecode(),
-            SectionType::DebugLineStr(ds) => ds.bytecode(),
-            SectionType::DebugStr(ds) => ds.bytecode(),
-            SectionType::DebugFrame(ds) => ds.bytecode(),
-            SectionType::DebugLoc(ds) => ds.bytecode(),
-            SectionType::DebugRanges(ds) => ds.bytecode(),
+            SectionType::Debug(ds) => ds.bytecode(),
         }
     }
 
@@ -808,14 +787,7 @@ impl SectionType {
             SectionType::DynSym(ds) => ds.size(),
             SectionType::Default(ds) => ds.size(),
             SectionType::RelDyn(ds) => ds.size(),
-            SectionType::DebugAbbrev(ds) => ds.size(),
-            SectionType::DebugInfo(ds) => ds.size(),
-            SectionType::DebugLine(ds) => ds.size(),
-            SectionType::DebugLineStr(ds) => ds.size(),
-            SectionType::DebugStr(ds) => ds.size(),
-            SectionType::DebugFrame(ds) => ds.size(),
-            SectionType::DebugLoc(ds) => ds.size(),
-            SectionType::DebugRanges(ds) => ds.size(),
+            SectionType::Debug(ds) => ds.size(),
         }
     }
 
@@ -829,14 +801,7 @@ impl SectionType {
             SectionType::DynSym(ds) => ds.section_header_bytecode(),
             SectionType::Default(ds) => ds.section_header_bytecode(),
             SectionType::RelDyn(ds) => ds.section_header_bytecode(),
-            SectionType::DebugAbbrev(ds) => ds.section_header_bytecode(),
-            SectionType::DebugInfo(ds) => ds.section_header_bytecode(),
-            SectionType::DebugLine(ds) => ds.section_header_bytecode(),
-            SectionType::DebugLineStr(ds) => ds.section_header_bytecode(),
-            SectionType::DebugStr(ds) => ds.section_header_bytecode(),
-            SectionType::DebugFrame(ds) => ds.section_header_bytecode(),
-            SectionType::DebugLoc(ds) => ds.section_header_bytecode(),
-            SectionType::DebugRanges(ds) => ds.section_header_bytecode(),
+            SectionType::Debug(ds) => ds.section_header_bytecode(),
         }
     }
 
@@ -850,14 +815,7 @@ impl SectionType {
             SectionType::DynSym(ds) => ds.set_offset(offset),
             SectionType::RelDyn(ds) => ds.set_offset(offset),
             SectionType::Default(_) => (), // NullSection doesn't need offset
-            SectionType::DebugAbbrev(ds) => ds.set_offset(offset),
-            SectionType::DebugInfo(ds) => ds.set_offset(offset),
-            SectionType::DebugLine(ds) => ds.set_offset(offset),
-            SectionType::DebugLineStr(ds) => ds.set_offset(offset),
-            SectionType::DebugStr(ds) => ds.set_offset(offset),
-            SectionType::DebugFrame(ds) => ds.set_offset(offset),
-            SectionType::DebugLoc(ds) => ds.set_offset(offset),
-            SectionType::DebugRanges(ds) => ds.set_offset(offset),
+            SectionType::Debug(ds) => ds.set_offset(offset),
         }
     }
 
@@ -879,14 +837,7 @@ impl SectionType {
             SectionType::DynSym(ds) => ds.offset,
             SectionType::Default(ns) => ns.offset,
             SectionType::RelDyn(rs) => rs.offset,
-            SectionType::DebugAbbrev(ds) => ds.offset(),
-            SectionType::DebugInfo(ds) => ds.offset(),
-            SectionType::DebugLine(ds) => ds.offset(),
-            SectionType::DebugLineStr(ds) => ds.offset(),
-            SectionType::DebugStr(ds) => ds.offset(),
-            SectionType::DebugFrame(ds) => ds.offset(),
-            SectionType::DebugLoc(ds) => ds.offset(),
-            SectionType::DebugRanges(ds) => ds.offset(),
+            SectionType::Debug(ds) => ds.offset(),
         }
     }
 }
@@ -1098,21 +1049,15 @@ mod tests {
 
     #[test]
     fn test_debug_section_types() {
-        let sections = [
-            SectionType::DebugAbbrev(DebugSection::new(".debug_abbrev", 0, vec![1, 2, 3])),
-            SectionType::DebugInfo(DebugSection::new(".debug_info", 0, vec![4, 5, 6])),
-            SectionType::DebugLine(DebugSection::new(".debug_line", 0, vec![7, 8, 9])),
-            SectionType::DebugLineStr(DebugSection::new(".debug_line_str", 0, vec![10, 11, 12])),
-        ];
-
-        let expected_names = [
+        let names = [
             ".debug_abbrev",
             ".debug_info",
             ".debug_line",
             ".debug_line_str",
         ];
-        for (i, section) in sections.iter().enumerate() {
-            assert_eq!(section.name(), expected_names[i]);
+        for name in names {
+            let section = SectionType::Debug(DebugSection::new(name, 0, vec![1, 2, 3]));
+            assert_eq!(section.name(), name);
             assert_eq!(section.size(), 8);
             assert_eq!(section.bytecode().len(), 8);
             assert!(!section.section_header_bytecode().is_empty());
