@@ -105,6 +105,8 @@ sbpf init my-project --ts-tests
 
 After initializing the project, you can navigate into the project directory and use other commands to build, deploy, and test your program.
 
+Programs and keypairs live in the `deploy` subdirectory of Cargo's target directory by default. Give programs distinct names when their projects share that directory. To keep the old project-local `deploy/` layout, pass `--legacy-deploy-dir` to `sbpf` commands that use deployment artifacts.
+
 #### Disassembler
 
 The disassembler converts a Solana program executable (ELF) into human-readable sBPF assembly.

@@ -1,5 +1,5 @@
 use {
-    super::common::deploy_dir,
+    super::common::{built_program_files, deploy_dir, keypair_file, program_file, program_names},
     anyhow::{Error, Result},
     clap::Args,
     std::{io, path::Path, process::Command},
@@ -12,8 +12,8 @@ pub struct DeployArgs {
 }
 
 fn deploy_program(deploy: &Path, program_name: &str, url: &str) -> Result<(), Error> {
-    let program_id_file = deploy.join(format!("{}-keypair.json", program_name));
-    let program_file = deploy.join(format!("{}.so", program_name));
+    let program_id_file = keypair_file(deploy, program_name);
+    let program_file = program_file(deploy, program_name);
 
     if program_file.exists() {
         println!("🔄 Deploying \"{}\"", program_name);
@@ -45,28 +45,27 @@ fn deploy_program(deploy: &Path, program_name: &str, url: &str) -> Result<(), Er
     Ok(())
 }
 
-fn deploy_all_programs(deploy: &Path, url: &str) -> Result<(), Error> {
-    for entry in deploy.read_dir()? {
-        let entry = entry?;
-        let path = entry.path();
-        if path.is_file()
-            && path.extension().and_then(|ext| ext.to_str()) == Some("so")
-            && let Some(filename) = path.file_stem().and_then(|name| name.to_str())
+pub fn deploy(args: DeployArgs, legacy: bool) -> Result<(), Error> {
+    let url = args.url.as_deref().unwrap_or("localhost");
+    let project = Path::new(".");
+    let deploy = deploy_dir(project, legacy)?;
+    if let Some(program_name) = args.name.as_deref() {
+        if !legacy
+            && !program_names(project)?
+                .iter()
+                .any(|name| name == program_name)
         {
-            deploy_program(deploy, filename, url)?;
+            anyhow::bail!("Program '{program_name}' is not defined in this project");
+        }
+        return deploy_program(&deploy, program_name, url);
+    }
+    if !deploy.is_dir() {
+        anyhow::bail!("Deploy directory {} not found", deploy.display());
+    }
+    for path in built_program_files(project, &deploy, legacy)? {
+        if let Some(name) = path.file_stem().and_then(|name| name.to_str()) {
+            deploy_program(&deploy, name, url)?;
         }
     }
-
     Ok(())
-}
-
-pub fn deploy(args: DeployArgs) -> Result<(), Error> {
-    let url = args.url.as_deref().unwrap_or("localhost");
-
-    let deploy = deploy_dir(Path::new("."))?;
-    if let Some(program_name) = args.name.as_deref() {
-        deploy_program(&deploy, program_name, url)
-    } else {
-        deploy_all_programs(&deploy, url)
-    }
 }

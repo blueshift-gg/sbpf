@@ -1,26 +1,19 @@
 use {
-    super::common::deploy_dir,
-    anyhow::{Error, Result},
-    std::{fs, path::Path},
+    super::common::{built_program_files, deploy_dir},
+    anyhow::Result,
+    std::{fs, io, path::Path},
 };
 
-pub fn clean() -> Result<(), Error> {
-    clean_directory(&deploy_dir(Path::new("."))?, "so")?;
-    Ok(())
-}
-
-fn clean_directory(path: &Path, extension: &str) -> Result<(), Error> {
-    if !path.exists() {
+pub fn clean(legacy: bool) -> Result<()> {
+    let project = Path::new(".");
+    let deploy = deploy_dir(project, legacy)?;
+    if !deploy.exists() {
         return Ok(());
     }
-    for entry in path.read_dir()? {
-        let entry = entry?;
-        let path = entry.path();
-        if path.is_file()
-            && let Some(ext) = path.extension().and_then(|ext| ext.to_str())
-            && (extension.is_empty() || ext == extension)
-        {
-            fs::remove_file(&path)?;
+    for path in built_program_files(project, &deploy, legacy)? {
+        match fs::remove_file(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            result => result?,
         }
     }
     Ok(())

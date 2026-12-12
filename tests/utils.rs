@@ -103,7 +103,7 @@ pub fn run_command(cmd: &mut Command, operation_name: &str) -> Output {
 
 /// Initialize a new SBPF project
 pub fn init_project(env: &TestEnv, project_name: &str) {
-    println!("Step 1: Initializing {} project...", project_name);
+    println!("Initializing {} project...", project_name);
 
     let init_output = run_command(
         Command::new(&env.sbpf_bin)
@@ -154,7 +154,7 @@ pub fn verify_project_structure(env: &TestEnv, project_name: &str) {
 
 /// Run build on the project
 pub fn run_build(env: &TestEnv) {
-    println!("Step 3: Running build...");
+    println!("Running build...");
 
     run_command(
         Command::new(&env.sbpf_bin)
@@ -191,13 +191,17 @@ pub fn verify_so_files(env: &TestEnv) {
 
 /// Run tests on the project
 pub fn run_tests(env: &TestEnv) {
-    println!("Step 4: Running tests...");
+    println!("Running tests...");
 
-    run_command(
+    let output = run_command(
         Command::new(&env.sbpf_bin)
             .current_dir(&env.project_dir)
             .arg("test"),
         "target/debug/sbpf test",
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("test tests::test_hello_world ... ok"),
+        "expected the generated Rust test to run"
     );
 }
 

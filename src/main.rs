@@ -17,6 +17,8 @@ use {
 #[command(version, about, long_about = None)]
 #[command(propagate_version = true)]
 struct Cli {
+    #[arg(long, global = true, hide = true)]
+    legacy_deploy_dir: bool,
     #[command(subcommand)]
     command: Commands,
 }
@@ -44,17 +46,18 @@ enum Commands {
 fn main() -> Result<(), Error> {
     let cli = Cli::parse();
 
+    let legacy = cli.legacy_deploy_dir;
     match cli.command {
-        Commands::Init(args) => init(args),
-        Commands::Build(args) => build(args),
-        Commands::Deploy(args) => deploy(args),
-        Commands::Test => test(),
+        Commands::Init(args) => init(args, legacy),
+        Commands::Build(args) => build(args, legacy),
+        Commands::Deploy(args) => deploy(args, legacy),
+        Commands::Test => test(legacy),
         Commands::E2E(args) => {
-            build(BuildArgs::default())?;
-            deploy(args)?;
-            test()
+            build(BuildArgs::default(), legacy)?;
+            deploy(args, legacy)?;
+            test(legacy)
         }
-        Commands::Clean => clean(),
+        Commands::Clean => clean(legacy),
         Commands::Debug(args) => debug(args),
         Commands::Disassemble(args) => disassemble(args),
     }
