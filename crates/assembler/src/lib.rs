@@ -530,6 +530,31 @@ mod tests {
     }
 
     #[test]
+    fn test_optimizer_jump_label_skips_rodata_names() {
+        let build = |rodata_name: &str| {
+            let source = format!(
+                r#"
+                .globl entrypoint
+                entrypoint:
+                    ja +1
+                    mov64 r0, 1
+                    mov64 r0, 2
+                    exit
+                .rodata
+                {rodata_name}: .byte 7
+                "#
+            );
+            let options = AssemblerOption {
+                optimization: OptimizationConfig::enabled(),
+                ..Default::default()
+            };
+            Assembler::new(options).assemble(&source).unwrap()
+        };
+        // The optimizer names the jump target at offset 16 `temp_16`.
+        assert_eq!(build("temp_16"), build("other"));
+    }
+
+    #[test]
     fn test_assemble_undefined_label_error() {
         let instructions = [
             "mov64 r1, UNDEF",

@@ -287,7 +287,8 @@ fn run_optimizations(ast: &mut AST, config: &OptimizationConfig) -> Optimization
     // Normalize numeric and relative control-flow targets to labels before running
     // CFG-based optimizations. Synthetic labels are tracked so they can be removed
     // after optimization, and the pass is skipped if normalization fails.
-    let canonicalized_targets = optimizer::canonicalize_control_flow_targets(&mut ast.nodes);
+    let canonicalized_targets =
+        optimizer::canonicalize_control_flow_targets(&mut ast.nodes, &ast.rodata_nodes);
     let labels_to_remove = canonicalized_targets.labels_to_remove;
     let mut errors = Vec::new();
 
@@ -657,7 +658,7 @@ mod tests {
             instruction_node(Opcode::Exit, 8, None, None),
         ];
 
-        let canonicalized = optimizer::canonicalize_control_flow_targets(&mut nodes);
+        let canonicalized = optimizer::canonicalize_control_flow_targets(&mut nodes, &[]);
 
         assert!(canonicalized.errors.is_empty());
         assert!(canonicalized.labels_to_remove.is_empty());
@@ -675,7 +676,7 @@ mod tests {
             instruction_node(Opcode::Exit, 16, None, None),
         ];
 
-        let canonicalized = optimizer::canonicalize_control_flow_targets(&mut nodes);
+        let canonicalized = optimizer::canonicalize_control_flow_targets(&mut nodes, &[]);
 
         assert!(canonicalized.errors.is_empty());
         assert_eq!(canonicalized.labels_to_remove.len(), 1);
@@ -701,7 +702,7 @@ mod tests {
             instruction_node(Opcode::Exit, 8, None, None),
         ];
 
-        let canonicalized = optimizer::canonicalize_control_flow_targets(&mut nodes);
+        let canonicalized = optimizer::canonicalize_control_flow_targets(&mut nodes, &[]);
 
         assert_eq!(canonicalized.errors.len(), 1);
         assert!(canonicalized.labels_to_remove.is_empty());
