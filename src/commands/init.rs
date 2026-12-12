@@ -1,10 +1,10 @@
 use {
     super::common::{
         CARGO_TOML, GITIGNORE, PACKAGE_JSON, PROGRAM, README, RUST_TESTS, TS_TESTS, TSCONFIG,
+        create_keypair, deploy_dir, keypair_file,
     },
-    anyhow::{Error, Result},
+    anyhow::{Context, Error, Result, bail},
     clap::Args,
-    ed25519_dalek::SigningKey,
     std::{
         fs,
         io::{self, Write},
@@ -29,7 +29,7 @@ pub struct InitArgs {
     pub ts_tests: bool,
 }
 
-pub fn init(args: InitArgs) -> Result<(), Error> {
+pub fn init(args: InitArgs, legacy: bool) -> Result<(), Error> {
     let project_name = match &args.name {
         Some(name) => name.to_string(),
         None => loop {
@@ -61,10 +61,56 @@ pub fn init(args: InitArgs) -> Result<(), Error> {
     let project_path = current_dir.join(&project_name);
 
     if !project_path.exists() {
-        fs::create_dir_all(&project_path)?;
-        fs::create_dir_all(project_path.join("src").join(&project_name))?;
-        fs::create_dir_all(project_path.join("deploy"))?;
+        if let Some(parent) = project_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::create_dir(&project_path)?;
+        let src = project_path.join("src");
+        if !args.ts_tests {
+            // Cargo needs the manifest and a target before it can resolve the output directory.
+            fs::create_dir(&src)?;
+            fs::write(
+                src.join("lib.rs"),
+                RUST_TESTS.replace("default_project_name", &project_name),
+            )?;
+            fs::write(
+                project_path.join("Cargo.toml"),
+                CARGO_TOML
+                    .replace("default_project_name", &project_name)
+                    .replace("{{MOLLUSK_SVM_VERSION}}", MOLLUSK_SVM_VERSION)
+                    .replace("{{SERDE_JSON_VERSION}}", SERDE_JSON_VERSION)
+                    .replace("{{SOLANA_ACCOUNT_VERSION}}", SOLANA_ACCOUNT_VERSION)
+                    .replace("{{SOLANA_ADDRESS_VERSION}}", SOLANA_ADDRESS_VERSION)
+                    .replace("{{SOLANA_INSTRUCTION_VERSION}}", SOLANA_INSTRUCTION_VERSION),
+            )?;
+        }
 
+        let create_program_keypair = || -> Result<()> {
+            let deploy = deploy_dir(&project_path, legacy)?;
+            fs::create_dir_all(&deploy)?;
+            let keypair = keypair_file(&deploy, &project_name);
+            match create_keypair(&keypair) {
+                Err(error) if !legacy && error.kind() == io::ErrorKind::AlreadyExists => bail!(
+                    "Program keypair {} already exists in the deploy directory. Retry with \
+                     --legacy-deploy-dir to keep this project's artifacts separate.",
+                    keypair.display()
+                ),
+                result => result.with_context(|| {
+                    format!("Failed to create program keypair at {}", keypair.display())
+                }),
+            }
+        };
+        if let Err(error) = create_program_keypair() {
+            if !args.ts_tests {
+                let _ = fs::remove_file(project_path.join("Cargo.toml"));
+                let _ = fs::remove_file(src.join("lib.rs"));
+                let _ = fs::remove_dir(&src);
+            }
+            let _ = fs::remove_dir(&project_path);
+            return Err(error);
+        }
+
+        fs::create_dir_all(src.join(&project_name))?;
         fs::write(
             project_path.join("README.md"),
             README.replace("default_project_name", &project_name),
@@ -72,19 +118,8 @@ pub fn init(args: InitArgs) -> Result<(), Error> {
         fs::write(project_path.join(".gitignore"), GITIGNORE)?;
 
         fs::write(
-            project_path
-                .join("src")
-                .join(&project_name)
-                .join(format!("{}.s", project_name)),
+            src.join(&project_name).join(format!("{project_name}.s")),
             PROGRAM,
-        )?;
-
-        let mut rng = rand::rng();
-        fs::write(
-            project_path
-                .join("deploy")
-                .join(format!("{}-keypair.json", project_name)),
-            serde_json::json!(SigningKey::generate(&mut rng).to_keypair_bytes()[..]).to_string(),
         )?;
 
         if args.ts_tests {
@@ -105,21 +140,6 @@ pub fn init(args: InitArgs) -> Result<(), Error> {
                 .current_dir(&project_path)
                 .arg("install")
                 .status()?;
-        } else {
-            fs::write(
-                project_path.join("src").join("lib.rs"),
-                RUST_TESTS.replace("default_project_name", &project_name),
-            )?;
-            fs::write(
-                project_path.join("Cargo.toml"),
-                CARGO_TOML
-                    .replace("default_project_name", &project_name)
-                    .replace("{{MOLLUSK_SVM_VERSION}}", MOLLUSK_SVM_VERSION)
-                    .replace("{{SERDE_JSON_VERSION}}", SERDE_JSON_VERSION)
-                    .replace("{{SOLANA_ACCOUNT_VERSION}}", SOLANA_ACCOUNT_VERSION)
-                    .replace("{{SOLANA_ADDRESS_VERSION}}", SOLANA_ADDRESS_VERSION)
-                    .replace("{{SOLANA_INSTRUCTION_VERSION}}", SOLANA_INSTRUCTION_VERSION),
-            )?;
         }
 
         println!(

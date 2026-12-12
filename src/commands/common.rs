@@ -1,9 +1,128 @@
-use serde::Deserialize;
+use {
+    anyhow::{Result, bail},
+    ed25519_dalek::SigningKey,
+    serde::Deserialize,
+    std::{
+        collections::HashMap,
+        env,
+        fs::{self, File},
+        io::{self, Write},
+        path::{Path, PathBuf},
+        process::Command,
+    },
+};
 
 #[derive(Deserialize, Debug)]
 pub struct SolanaConfig {
     pub releases_dir: String,
     pub active_release_dir: String,
+}
+
+#[derive(Deserialize)]
+pub struct CargoMetadata {
+    target_directory: PathBuf,
+    pub packages: Vec<CargoPackage>,
+}
+
+#[derive(Deserialize)]
+pub struct CargoPackage {
+    pub manifest_path: PathBuf,
+    pub features: HashMap<String, Vec<String>>,
+}
+
+pub fn cargo() -> Command {
+    Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+}
+
+pub fn cargo_metadata(project: &Path) -> Result<CargoMetadata> {
+    let output = cargo()
+        .args(["metadata", "--format-version", "1", "--no-deps"])
+        .current_dir(project)
+        .output()?;
+    if !output.status.success() {
+        bail!(
+            "cargo metadata failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+/// Assembly artifacts use Cargo's deploy directory by default.
+pub fn deploy_dir(project: &Path, legacy: bool) -> Result<PathBuf> {
+    if legacy {
+        return Ok(project.join("deploy"));
+    }
+
+    let target = if project.join("Cargo.toml").exists() {
+        cargo_metadata(project)?.target_directory
+    } else {
+        let target = env::var_os("CARGO_TARGET_DIR").map_or_else(|| "target".into(), PathBuf::from);
+        project.join(target)
+    };
+    Ok(target.join("deploy"))
+}
+
+pub fn program_names(project: &Path) -> io::Result<Vec<String>> {
+    let entries = match project.join("src").read_dir() {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if let Some(name) = path.file_name().and_then(|name| name.to_str())
+            && path.join(format!("{name}.s")).is_file()
+        {
+            names.push(name.to_owned());
+        }
+    }
+    Ok(names)
+}
+
+pub fn program_file(deploy: &Path, name: &str) -> PathBuf {
+    deploy.join(format!("{name}.so"))
+}
+
+pub fn keypair_file(deploy: &Path, name: &str) -> PathBuf {
+    deploy.join(format!("{name}-keypair.json"))
+}
+
+pub fn built_program_files(
+    project: &Path,
+    deploy: &Path,
+    legacy: bool,
+) -> io::Result<Vec<PathBuf>> {
+    if legacy {
+        // A legacy directory is private to the project and may contain prebuilt programs.
+        let mut files = Vec::new();
+        for entry in deploy.read_dir()? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|ext| ext == "so") && path.is_file() {
+                files.push(path);
+            }
+        }
+        Ok(files)
+    } else {
+        Ok(program_names(project)?
+            .into_iter()
+            .map(|name| program_file(deploy, &name))
+            .filter(|path| path.is_file())
+            .collect())
+    }
+}
+
+pub fn create_keypair(path: &Path) -> io::Result<()> {
+    let keypair = SigningKey::generate(&mut rand::rng()).to_keypair_bytes();
+    let json = serde_json::json!(keypair[..]).to_string();
+    let mut file = File::create_new(path)?;
+    if let Err(error) = file.write_all(json.as_bytes()) {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(())
 }
 
 pub const PROGRAM: &str = r#".globl entrypoint
@@ -83,7 +202,12 @@ pub const PACKAGE_JSON: &str = r#"{
 
 pub const TS_TESTS: &str = r#"
 import { Connection, Keypair, Transaction, TransactionInstruction } from "@solana/web3.js"
-import programSeed from "../deploy/default_project_name-keypair.json"
+import { existsSync, readFileSync } from "node:fs"
+import { join } from "node:path"
+
+const deployDir = process.env.SBF_OUT_DIR ??
+    (existsSync("deploy") ? "deploy" : join(process.env.CARGO_TARGET_DIR ?? "target", "deploy"))
+const programSeed = JSON.parse(readFileSync(join(deployDir, "default_project_name-keypair.json"), "utf8"))
 
 const programKeypair = Keypair.fromSecretKey(new Uint8Array(programSeed))
 const program = programKeypair.publicKey
@@ -160,19 +284,33 @@ serde_json = "{{SERDE_JSON_VERSION}}"
 solana-account = "{{SOLANA_ACCOUNT_VERSION}}"
 solana-address = "{{SOLANA_ADDRESS_VERSION}}"
 solana-instruction = "{{SOLANA_INSTRUCTION_VERSION}}"
+# mollusk-svm 0.18 does not build with solana-svm 4.5.
+solana-svm = "~4.4"
 
 [features]
 test-sbf = []"#;
 
 pub const RUST_TESTS: &str = r#"#[cfg(test)]
 mod tests {
-    use mollusk_svm::{result::Check, Mollusk};
+    use mollusk_svm::{program::loader_keys::LOADER_V3, result::Check, Mollusk};
     use solana_address::Address;
     use solana_instruction::Instruction;
+    use std::{
+        env,
+        path::{Path, PathBuf},
+    };
 
     #[test]
     fn test_hello_world() {
-        let keypair_json = std::fs::read("deploy/default_project_name-keypair.json")
+        let deploy_dir = env::var_os("SBF_OUT_DIR").map(PathBuf::from).unwrap_or_else(|| {
+            if Path::new("deploy").is_dir() {
+                PathBuf::from("deploy")
+            } else {
+                PathBuf::from(env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into()))
+                    .join("deploy")
+            }
+        });
+        let keypair_json = std::fs::read(deploy_dir.join("default_project_name-keypair.json"))
             .expect("failed to read the program keypair file");
         let keypair_bytes: Vec<u8> = serde_json::from_slice(&keypair_json)
             .unwrap_or_else(|_| panic!("program keypair file must contain a JSON array of bytes"));
@@ -188,7 +326,10 @@ mod tests {
             vec![]
         );
 
-        let mollusk = Mollusk::new(&program_id, "deploy/default_project_name");
+        let elf = std::fs::read(deploy_dir.join("default_project_name.so"))
+            .expect("failed to read the program ELF");
+        let mut mollusk = Mollusk::default();
+        mollusk.add_program_with_loader_and_elf(&program_id, &LOADER_V3, &elf);
 
         let result = mollusk.process_and_validate_instruction(
             &instruction,

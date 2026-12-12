@@ -1,8 +1,11 @@
 mod utils;
 
-use utils::{
-    TestEnv, init_project, run_build, update_assembly_file, verify_project_structure,
-    verify_so_files,
+use {
+    std::fs,
+    utils::{
+        TestEnv, init_project, run_build, run_tests, update_assembly_file,
+        verify_project_structure, verify_so_files,
+    },
 };
 
 #[test]
@@ -22,7 +25,7 @@ fn test_memo_project_e2e() {
     verify_so_files(&env);
 
     // Step 5: Run tests
-    // run_tests(&env);
+    run_tests(&env);
 
     // Step 6: Clean up
     env.cleanup();
@@ -39,7 +42,7 @@ fn test_memo_project_e2e_second() {
     // Step 2: Verify project structure
     verify_project_structure(&env, "memo2");
 
-    // Step 3: Update the memo2.s content to the specified content
+    // Step 3: Customize the assembly and gate the Rust test on the legacy features
     let new_memo_content = r#".equ NUM_ACCOUNTS, 0x00
 .equ DATA_LEN, 0x08
 .equ DATA, 0x10
@@ -53,6 +56,18 @@ entrypoint:
   exit"#;
     update_assembly_file(&env, "memo2", new_memo_content);
 
+    let manifest = env.project_dir.join("Cargo.toml");
+    let mut cargo_toml = fs::read_to_string(&manifest).unwrap();
+    cargo_toml.push_str("\ntest-bpf = []\n");
+    fs::write(manifest, cargo_toml).unwrap();
+
+    let test_source = env.project_dir.join("src/lib.rs");
+    let rust_test = fs::read_to_string(&test_source).unwrap().replace(
+        "#[cfg(test)]",
+        "#[cfg(all(test, feature = \"test-sbf\", feature = \"test-bpf\"))]",
+    );
+    fs::write(test_source, rust_test).unwrap();
+
     // Step 4: Run build
     run_build(&env);
 
@@ -60,7 +75,7 @@ entrypoint:
     verify_so_files(&env);
 
     // Step 6: Run tests
-    // run_tests(&env);
+    run_tests(&env);
 
     // Step 7: Clean up
     env.cleanup();

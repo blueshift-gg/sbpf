@@ -1,20 +1,21 @@
 use {
-    anyhow::{Error, Result},
+    super::common::{create_keypair, deploy_dir, keypair_file, program_names},
+    anyhow::{Context, Error, Result, bail},
     clap::{Args, ValueEnum},
     codespan_reporting::{
         diagnostic::{Diagnostic, Label},
         files::SimpleFiles,
         term,
     },
-    ed25519_dalek::SigningKey,
     sbpf_assembler::{
         AssembleErrors, Assembler, AssemblerOption, DebugMode, FileRegistry, FsFileResolver,
         SbpfArch, SourceOrigin, errors::CompileError,
     },
     std::{
         collections::HashMap,
-        fs::{self, create_dir_all},
-        path::Path,
+        fs::create_dir_all,
+        io,
+        path::{Path, PathBuf},
         time::Instant,
     },
     termcolor::{ColorChoice, StandardStream},
@@ -168,7 +169,7 @@ fn build_expansion_notes(origin: &SourceOrigin, registry: &FileRegistry, notes: 
 }
 
 // Function to compile assembly with preprocessing (includes + macros)
-fn compile_assembly(src: &str, deploy: &str, debug: bool, arch: SbpfArch) -> Result<()> {
+fn compile_assembly(src: &str, deploy: &Path, debug: bool, arch: SbpfArch) -> Result<()> {
     let source_code = std::fs::read_to_string(src)
         .map_err(|e| Error::msg(format!("Failed to read '{}': {}", src, e)))?;
 
@@ -212,32 +213,13 @@ fn compile_assembly(src: &str, deploy: &str, debug: bool, arch: SbpfArch) -> Res
     let file_name = Path::new(src).file_name().unwrap();
 
     // write bytecode to <filename>.so or <deploypath>/<filename>.so
-    let output_path = Path::new(deploy).join(file_name).with_extension("so");
+    let output_path = deploy.join(file_name).with_extension("so");
 
     std::fs::write(output_path, bytecode)?;
     Ok(())
 }
 
-// Function to check if keypair file exists.
-fn has_keypair_file(dir: &Path) -> bool {
-    if dir.exists() && dir.is_dir() {
-        match fs::read_dir(dir) {
-            Ok(entries) => entries.filter_map(Result::ok).any(|entry| {
-                entry
-                    .path()
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .map(|name| name.ends_with("-keypair.json"))
-                    .unwrap_or(false)
-            }),
-            Err(_) => false,
-        }
-    } else {
-        false
-    }
-}
-
-fn compile_result(path: &str, deploy: &str, debug: bool, arch: SbpfArch) -> Result<()> {
+fn compile_result(path: &str, deploy: &Path, debug: bool, arch: SbpfArch) -> Result<()> {
     println!(
         "⚡️ Building \"{}\"{}",
         path,
@@ -254,60 +236,44 @@ fn compile_result(path: &str, deploy: &str, debug: bool, arch: SbpfArch) -> Resu
     Ok(())
 }
 
-pub fn build(args: BuildArgs) -> Result<()> {
+pub fn build(args: BuildArgs, legacy: bool) -> Result<()> {
+    let project = Path::new(".");
     let is_local_build = args.input.is_some();
-    let deploy = args
-        .deploy_dir
-        .as_deref()
-        .unwrap_or(if is_local_build { "." } else { "deploy" });
+    let deploy = match args.deploy_dir {
+        Some(dir) => PathBuf::from(dir),
+        None if is_local_build => project.to_path_buf(),
+        None => deploy_dir(project, legacy)?,
+    };
 
-    // Create necessary directories
-    create_dir_all(deploy)?;
+    create_dir_all(&deploy)?;
+    if let Some(input) = args.input {
+        return compile_result(&input, &deploy, args.debug, args.arch.into());
+    }
 
-    if is_local_build {
-        compile_result(&args.input.unwrap(), deploy, args.debug, args.arch.into())?;
-    } else {
-        // Set src/out directory
-        let src = "src";
+    if !project.join("src").is_dir() {
+        bail!(
+            "Run this command from the root of an sbpf project containing 'src', or create one \
+             with `sbpf init`."
+        );
+    }
 
-        // Check if keypair file exists. If not, create one.
-        let deploy_path = Path::new(deploy);
-        if !has_keypair_file(deploy_path) {
-            let project_path = std::env::current_dir()?;
-            let project_name = project_path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("program");
-            let mut rng = rand::rng();
-            fs::write(
-                deploy_path.join(format!("{}-keypair.json", project_name)),
-                serde_json::json!(SigningKey::generate(&mut rng).to_keypair_bytes()[..])
-                    .to_string(),
-            )?;
-        }
-
-        // Processing directories
-        let src_path = Path::new(src);
-        let entries = src_path.read_dir().map_err(|e| {
-            Error::msg(format!(
-                "Failed to read '{}' directory: {}. Run this command from the root of an sbpf \
-                 project (the directory containing 'src'), or create one with `sbpf init`.",
-                src, e
-            ))
-        })?;
-
-        for entry in entries {
-            let entry = entry?;
-            let path = entry.path();
-            if path.is_dir()
-                && let Some(subdir) = path.file_name().and_then(|name| name.to_str())
-            {
-                let asm_file = format!("{}/{}/{}.s", src, subdir, subdir);
-                if Path::new(&asm_file).exists() {
-                    compile_result(&asm_file, deploy, args.debug, args.arch.into())?;
+    for name in program_names(project)? {
+        let keypair = keypair_file(&deploy, &name);
+        if !keypair.is_file() {
+            match create_keypair(&keypair) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists && keypair.is_file() => {
+                }
+                result => {
+                    result.with_context(|| format!("Failed to create {}", keypair.display()))?
                 }
             }
         }
+        compile_result(
+            &format!("src/{name}/{name}.s"),
+            &deploy,
+            args.debug,
+            args.arch.into(),
+        )?;
     }
     Ok(())
 }

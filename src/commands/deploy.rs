@@ -1,4 +1,5 @@
 use {
+    super::common::{built_program_files, deploy_dir, keypair_file, program_file, program_names},
     anyhow::{Error, Result},
     clap::Args,
     std::{io, path::Path, process::Command},
@@ -10,11 +11,11 @@ pub struct DeployArgs {
     pub url: Option<String>,
 }
 
-fn deploy_program(program_name: &str, url: &str) -> Result<(), Error> {
-    let program_id_file = format!("./deploy/{}-keypair.json", program_name);
-    let program_file = format!("./deploy/{}.so", program_name);
+fn deploy_program(deploy: &Path, program_name: &str, url: &str) -> Result<(), Error> {
+    let program_id_file = keypair_file(deploy, program_name);
+    let program_file = program_file(deploy, program_name);
 
-    if Path::new(&program_file).exists() {
+    if program_file.exists() {
         println!("🔄 Deploying \"{}\"", program_name);
 
         let status = Command::new("solana")
@@ -34,7 +35,7 @@ fn deploy_program(program_name: &str, url: &str) -> Result<(), Error> {
 
         println!("✅ \"{}\" deployed successfully!", program_name);
     } else {
-        eprintln!("Program file {} not found", program_file);
+        eprintln!("Program file {} not found", program_file.display());
         return Err(Error::new(io::Error::new(
             io::ErrorKind::NotFound,
             "❌ Program file not found",
@@ -44,29 +45,27 @@ fn deploy_program(program_name: &str, url: &str) -> Result<(), Error> {
     Ok(())
 }
 
-fn deploy_all_programs(url: &str) -> Result<(), Error> {
-    let deploy_path = Path::new("deploy");
-
-    for entry in deploy_path.read_dir()? {
-        let entry = entry?;
-        let path = entry.path();
-        if path.is_file()
-            && path.extension().and_then(|ext| ext.to_str()) == Some("so")
-            && let Some(filename) = path.file_stem().and_then(|name| name.to_str())
+pub fn deploy(args: DeployArgs, legacy: bool) -> Result<(), Error> {
+    let url = args.url.as_deref().unwrap_or("localhost");
+    let project = Path::new(".");
+    let deploy = deploy_dir(project, legacy)?;
+    if let Some(program_name) = args.name.as_deref() {
+        if !legacy
+            && !program_names(project)?
+                .iter()
+                .any(|name| name == program_name)
         {
-            deploy_program(filename, url)?;
+            anyhow::bail!("Program '{program_name}' is not defined in this project");
+        }
+        return deploy_program(&deploy, program_name, url);
+    }
+    if !deploy.is_dir() {
+        anyhow::bail!("Deploy directory {} not found", deploy.display());
+    }
+    for path in built_program_files(project, &deploy, legacy)? {
+        if let Some(name) = path.file_stem().and_then(|name| name.to_str()) {
+            deploy_program(&deploy, name, url)?;
         }
     }
-
     Ok(())
-}
-
-pub fn deploy(args: DeployArgs) -> Result<(), Error> {
-    let url = args.url.as_deref().unwrap_or("localhost");
-
-    if let Some(program_name) = args.name.as_deref() {
-        deploy_program(program_name, url)
-    } else {
-        deploy_all_programs(url)
-    }
 }
