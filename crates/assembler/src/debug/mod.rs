@@ -1,3 +1,8 @@
+mod map;
+mod relink;
+#[cfg(test)]
+pub(crate) mod sample;
+
 use {
     crate::section::{DebugSection, SectionType},
     gimli::{
@@ -7,6 +12,7 @@ use {
         write::{Address, AttributeValue, DwarfUnit, EndianVec, LineProgram, LineString, Sections},
     },
 };
+pub use {map::AddressMap, relink::relink_dwarf};
 
 const SBPF_INSTRUCTION_LENGTH: u8 = 8;
 
@@ -20,7 +26,7 @@ pub struct DebugData {
     pub code_end: u64,
 }
 
-fn calc_name_offset(names: &[String]) -> u32 {
+pub(crate) fn calc_name_offset(names: &[String]) -> u32 {
     (names
         .iter()
         .filter(|n| !n.is_empty())
@@ -193,50 +199,44 @@ fn generate_dwarf_sections(
     sections
 }
 
+/// Relinks debug sections from an input object file for the emitted program.
+/// Debug info is optional, so DWARF that cannot be relinked is left out with
+/// a warning instead of failing the build.
+pub fn relink_debug_sections(sections: Vec<DebugSection>, map: &AddressMap) -> Vec<DebugSection> {
+    if sections.is_empty() {
+        return sections;
+    }
+    relink_dwarf(&sections, map).unwrap_or_else(|error| {
+        eprintln!("debug info is omitted: failed to relink DWARF: {error}");
+        Vec::new()
+    })
+}
+
+/// The Solana loader rejects a v0 program whose section header table names a
+/// section longer than this, so such sections are left out of the output.
+const MAX_SECTION_NAME_LEN: usize = 16;
+
 /// Reuse debug sections we came across while byteparsing
 pub fn reuse_debug_sections(
     parsed_debug_sections: Vec<DebugSection>,
     section_names: &mut Vec<String>,
     current_offset: &mut u64,
 ) -> Vec<SectionType> {
-    // reuse debug sections that came from byteparsing
     let mut sections = Vec::default();
-    for mut debug_section in parsed_debug_sections.into_iter() {
+    for mut debug_section in parsed_debug_sections {
+        if debug_section.name().len() > MAX_SECTION_NAME_LEN {
+            eprintln!(
+                "{} is omitted: the loader rejects section names longer than {} bytes",
+                debug_section.name(),
+                MAX_SECTION_NAME_LEN
+            );
+            continue;
+        }
         debug_section.set_name_offset(calc_name_offset(section_names));
         debug_section.set_offset(*current_offset);
-        let section = if debug_section.name() == SectionId::DebugAbbrev.name() {
-            SectionType::DebugAbbrev(debug_section)
-        } else if debug_section.name() == SectionId::DebugInfo.name() {
-            SectionType::DebugInfo(debug_section)
-        } else if debug_section.name() == SectionId::DebugLine.name() {
-            SectionType::DebugLine(debug_section)
-        } else if debug_section.name() == SectionId::DebugLineStr.name() {
-            SectionType::DebugLineStr(debug_section)
-        } else if debug_section.name() == SectionId::DebugStr.name() {
-            SectionType::DebugStr(debug_section)
-        } else if debug_section.name() == SectionId::DebugFrame.name() {
-            SectionType::DebugFrame(debug_section)
-        } else if debug_section.name() == SectionId::DebugLoc.name() {
-            SectionType::DebugLoc(debug_section)
-        } else if debug_section.name() == SectionId::DebugRanges.name() {
-            SectionType::DebugRanges(debug_section)
-        } else if debug_section.name() == ".debug_str_offsets" {
-            eprintln!(
-                ".debug_str_offsets is not supported by the SVM; the section will be skipped and \
-                 omitted from the bytecode."
-            );
-            continue;
-        } else {
-            eprintln!(
-                "Unimplemented debug section: {}, consider adding it",
-                debug_section.name()
-            );
-            continue;
-        };
-
-        section_names.push(section.name().to_string());
-        *current_offset += section.size();
-        sections.push(section);
+        section_names.push(debug_section.name().to_string());
+        *current_offset += debug_section.size();
+        sections.push(SectionType::Debug(debug_section));
     }
     sections
 }
@@ -273,14 +273,36 @@ mod tests {
     }
 
     #[test]
-    fn test_reuse_debug_sections_skips_unknown_without_offset_drift() {
+    fn test_reuse_debug_sections_keeps_every_short_named_section() {
+        let mut section_names = vec![".text".to_string()];
+        let mut offset = 0u64;
+        let names = [
+            ".debug_info",
+            ".debug_addr",
+            ".debug_rnglists",
+            ".debug_loclists",
+            ".debug_aranges",
+        ];
+        let parsed = names
+            .iter()
+            .map(|name| DebugSection::new(name, 0, vec![0; 8]))
+            .collect();
+
+        let result = reuse_debug_sections(parsed, &mut section_names, &mut offset);
+
+        let kept: Vec<&str> = result.iter().map(|section| section.name()).collect();
+        assert_eq!(kept, names);
+    }
+
+    #[test]
+    fn test_reuse_debug_sections_skips_long_names_without_offset_drift() {
         let mut section_names = vec![".text".to_string()];
         let mut offset = 100u64;
 
-        // 3 sections: recognized, UNRECOGNIZED, recognized
+        // 3 sections: kept, name too long for the loader, kept
         let parsed = vec![
             DebugSection::new(SectionId::DebugAbbrev.name(), 0, vec![1; 10]),
-            DebugSection::new(".debug_str_offsets", 0, vec![2; 20]), // unknown to enum
+            DebugSection::new(".debug_str_offsets", 0, vec![2; 20]), // 18 bytes
             DebugSection::new(SectionId::DebugInfo.name(), 0, vec![3; 30]),
         ];
 
@@ -289,8 +311,8 @@ mod tests {
 
         let result = reuse_debug_sections(parsed, &mut section_names, &mut offset);
 
-        // the unknown section should be dropped
-        assert_eq!(result.len(), 2, "unknown section should be dropped");
+        // the long-named section should be dropped
+        assert_eq!(result.len(), 2, "long-named section should be dropped");
         assert_eq!(result[0].name(), ".debug_abbrev");
         assert_eq!(result[1].name(), ".debug_info");
 

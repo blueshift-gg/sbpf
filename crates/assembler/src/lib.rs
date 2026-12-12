@@ -300,6 +300,7 @@ fn collect_line_and_label_entries(
             ASTNode::Instruction {
                 instruction,
                 offset,
+                ..
             } => {
                 let line_index = files.line_index(file_id, instruction.span.start as u32);
                 let line_number = (line_index.to_usize() + 1) as u32;

@@ -1,15 +1,16 @@
 use {
     crate::{
-        debug::{self, DebugData, reuse_debug_sections},
+        astnode::ASTNode,
+        debug::{self, AddressMap, DebugData, relink_debug_sections, reuse_debug_sections},
         dynsym::{DynamicSymbol, RelDyn, RelocationType},
         header::{ElfHeader, ProgramHeader},
         parser::ProgramLayout,
         section::{
             DebugSection, DynStrSection, DynSymSection, DynamicSection, NullSection, RelDynSection,
-            Section, SectionType, ShStrTabSection,
+            Section, SectionType, ShStrTabSection, SymTabSection, TextSymbol,
         },
     },
-    std::{fs::File, io::Write, path::Path},
+    std::{collections::HashSet, fs::File, io::Write, path::Path},
 };
 
 #[derive(Debug)]
@@ -19,19 +20,128 @@ pub struct Program {
     pub sections: Vec<SectionType>,
 }
 
+/// Size of the ELF header plus `ph_count` program headers, which is where the
+/// first section starts.
+fn headers_size(ph_count: u16) -> u64 {
+    // 64 bytes ELF header, 56 bytes per program header
+    64 + ph_count as u64 * 56
+}
+
+impl ProgramLayout {
+    fn program_header_count(&self) -> u16 {
+        if self.arch.is_v3() {
+            if self.data_section.size() > 0 { 2 } else { 1 }
+        } else if self.prog_is_static {
+            0
+        } else {
+            3
+        }
+    }
+
+    /// Virtual address of the first instruction of `.text` in the emitted
+    /// program.
+    pub fn text_vaddr(&self) -> u64 {
+        if self.arch.is_v3() {
+            ProgramHeader::V3_BYTECODE_VADDR
+        } else {
+            // v0 programs place `.text` right after the headers and map file
+            // offsets one to one.
+            headers_size(self.program_header_count())
+        }
+    }
+
+    /// Virtual address of the first byte of `.rodata` in the emitted program.
+    pub fn rodata_vaddr(&self) -> u64 {
+        if self.arch.is_v3() {
+            ProgramHeader::V3_RODATA_VADDR
+        } else {
+            // v0 programs place `.rodata` right after `.text`.
+            self.text_vaddr() + self.code_section.size()
+        }
+    }
+
+    /// Virtual address of `.rodata` in [`Self::debug_sections`]: where a build
+    /// without optimization would place it.
+    pub fn input_rodata_vaddr(&self) -> u64 {
+        if self.arch.is_v3() {
+            self.rodata_vaddr()
+        } else {
+            self.text_vaddr() + self.input_text_size
+        }
+    }
+
+    /// `.symtab` entries for the labels in `.text`. Labels starting with `.`
+    /// are assembler-local and left out. A label is a function if it is a
+    /// declared function entry or an entry point, and a function extends to
+    /// the next one.
+    fn text_symbols(&self) -> Vec<TextSymbol> {
+        let entry_points: HashSet<String> = self
+            .dynamic_symbols
+            .get_entry_points()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        let is_function =
+            |name: &str| self.function_entries.contains(name) || entry_points.contains(name);
+        let labels: Vec<(&str, u64)> = self
+            .code_section
+            .get_nodes()
+            .iter()
+            .filter_map(|node| match node {
+                ASTNode::Label { label, offset } if !label.name.starts_with('.') => {
+                    Some((label.name.as_str(), *offset))
+                }
+                _ => None,
+            })
+            .collect();
+        let function_starts: Vec<u64> = labels
+            .iter()
+            .filter(|(name, _)| is_function(name))
+            .map(|&(_, offset)| offset)
+            .collect();
+        let text_size = self.code_section.size();
+
+        labels
+            .into_iter()
+            .map(|(name, offset)| {
+                let is_function = is_function(name);
+                let size = if is_function {
+                    let next = function_starts.iter().find(|&&start| start > offset);
+                    next.copied().unwrap_or(text_size) - offset
+                } else {
+                    0
+                };
+                TextSymbol {
+                    name: name.to_string(),
+                    is_function,
+                    is_global: entry_points.contains(name),
+                    value: self.text_vaddr() + offset,
+                    size,
+                }
+            })
+            .collect()
+    }
+}
+
 impl Program {
-    pub fn from_parse_result(
-        ProgramLayout {
+    pub fn from_parse_result(layout: ProgramLayout, debug_data: Option<DebugData>) -> Self {
+        let ph_count = layout.program_header_count();
+        let text_vaddr = layout.text_vaddr();
+        let address_map = AddressMap::new(&layout);
+        let text_symbols = layout.text_symbols();
+        let ProgramLayout {
             code_section,
             data_section,
             dynamic_symbols,
             relocation_data,
             prog_is_static,
             arch,
+            input_text_size: _,
+            function_entries: _,
             debug_sections,
-        }: ProgramLayout,
-        debug_data: Option<DebugData>,
-    ) -> Self {
+        } = layout;
+        let debug_sections = relink_debug_sections(debug_sections, &address_map);
+
         let mut elf_header = ElfHeader::new();
         let mut program_headers = None;
 
@@ -39,13 +149,6 @@ impl Program {
         let rodata_size = data_section.size();
 
         let has_rodata = rodata_size > 0;
-        let ph_count = if arch.is_v3() {
-            if has_rodata { 2 } else { 1 }
-        } else if prog_is_static {
-            0
-        } else {
-            3
-        };
 
         elf_header.e_flags = arch.e_flags();
         elf_header.e_phnum = ph_count;
@@ -55,7 +158,7 @@ impl Program {
         let text_size = bytecode_size + rodata_size;
 
         // Calculate base offset after ELF header and program headers
-        let base_offset = 64 + (ph_count as u64 * 56); // 64 bytes ELF header, 56 bytes per program header
+        let base_offset = headers_size(ph_count);
         let mut current_offset = base_offset;
 
         let text_offset = if arch.is_v3() && has_rodata {
@@ -71,11 +174,7 @@ impl Program {
             .map(|(_, offset)| *offset)
             .unwrap_or(0);
 
-        elf_header.e_entry = if arch.is_v3() {
-            ProgramHeader::V3_BYTECODE_VADDR + entry_point_offset
-        } else {
-            text_offset + entry_point_offset
-        };
+        elf_header.e_entry = text_vaddr + entry_point_offset;
 
         // Create a vector of sections
         let mut sections = Vec::new();
@@ -158,7 +257,8 @@ impl Program {
                 let debug_sections = Self::generate_debug_sections(
                     debug_sections,
                     &debug_data,
-                    ProgramHeader::V3_BYTECODE_VADDR,
+                    text_symbols,
+                    text_vaddr,
                     &mut section_names,
                     &mut current_offset,
                 );
@@ -319,7 +419,8 @@ impl Program {
             let debug_sections = Self::generate_debug_sections(
                 debug_sections,
                 &debug_data,
-                text_offset,
+                text_symbols,
+                text_vaddr,
                 &mut section_names,
                 &mut current_offset,
             );
@@ -372,7 +473,8 @@ impl Program {
             let debug_sections = Self::generate_debug_sections(
                 debug_sections,
                 &debug_data,
-                text_offset,
+                text_symbols,
+                text_vaddr,
                 &mut section_names,
                 &mut current_offset,
             );
@@ -395,6 +497,7 @@ impl Program {
 
         // Update section header offset in ELF header. v3 binaries carry no
         // section header table unless debug info is present.
+        Self::link_symbol_table(&mut sections);
         if !arch.is_v3() || has_debug_sections {
             let padding = (8 - (current_offset % 8)) % 8;
             elf_header.e_shoff = current_offset + padding;
@@ -441,24 +544,49 @@ impl Program {
     fn generate_debug_sections(
         parsed_debug_sections: Vec<DebugSection>,
         debug_data: &Option<DebugData>,
-        text_offset: u64,
+        text_symbols: Vec<TextSymbol>,
+        text_vaddr: u64,
         section_names: &mut Vec<String>,
         current_offset: &mut u64,
     ) -> Vec<SectionType> {
-        if let Some(data) = debug_data {
-            debug::generate_debug_sections(data, text_offset, section_names, current_offset)
+        // Release builds carry neither debug info nor a symbol table.
+        if debug_data.is_none() && parsed_debug_sections.is_empty() {
+            return Vec::new();
+        }
+        let mut sections = if let Some(data) = debug_data {
+            debug::generate_debug_sections(data, text_vaddr, section_names, current_offset)
                 .into_iter()
-                .enumerate()
-                .map(|(i, s)| match i {
-                    0 => SectionType::DebugAbbrev(s),
-                    1 => SectionType::DebugInfo(s),
-                    2 => SectionType::DebugLine(s),
-                    3 => SectionType::DebugLineStr(s),
-                    _ => unreachable!(),
-                })
+                .map(SectionType::Debug)
                 .collect()
         } else {
             reuse_debug_sections(parsed_debug_sections, section_names, current_offset)
+        };
+
+        let (mut symtab, mut strtab) = SymTabSection::new(text_symbols);
+        symtab.set_name_offset(debug::calc_name_offset(section_names));
+        section_names.push(symtab.name().to_string());
+        symtab.set_offset(*current_offset);
+        *current_offset += symtab.size();
+        strtab.set_name_offset(debug::calc_name_offset(section_names));
+        section_names.push(strtab.name().to_string());
+        strtab.set_offset(*current_offset);
+        *current_offset += strtab.size();
+        sections.push(SectionType::SymTab(symtab));
+        sections.push(SectionType::StrTab(strtab));
+        sections
+    }
+
+    /// Points `.symtab` at `.strtab` and its symbols at `.text`, once the
+    /// section order is final.
+    fn link_symbol_table(sections: &mut [SectionType]) {
+        let index_of = |name| sections.iter().position(|section| section.name() == name);
+        let (Some(strtab), Some(text)) = (index_of(".strtab"), index_of(".text")) else {
+            return;
+        };
+        for section in sections.iter_mut() {
+            if let SectionType::SymTab(symtab) = section {
+                symtab.set_indices(strtab as u32, text as u16);
+            }
         }
     }
 
@@ -548,6 +676,115 @@ mod tests {
             assert!(!bytecode.is_empty());
             // Should start with ELF magic
             assert_eq!(&bytecode[0..4], b"\x7fELF");
+        }
+    }
+
+    #[test]
+    fn test_layout_vaddrs_match_emitted_program() {
+        use object::{Object as _, ObjectSection as _, ObjectSegment as _};
+
+        // A static and a dynamic v0 program, since they differ in how many
+        // program headers precede `.text`.
+        let static_source = r#"
+        .globl entrypoint
+        .rodata
+        my_data: .ascii "hello"
+        .text
+        entrypoint:
+            exit
+        "#;
+        let dynamic_source = r#"
+        .globl entrypoint
+        .rodata
+        my_data: .ascii "hello"
+        .text
+        entrypoint:
+            lddw r1, my_data
+            exit
+        "#;
+
+        for source in [static_source, dynamic_source] {
+            for arch in [SbpfArch::V0, SbpfArch::V3] {
+                let layout = parse(source, arch).unwrap();
+                let (text_vaddr, rodata_vaddr) = (layout.text_vaddr(), layout.rodata_vaddr());
+                let bytes = Program::from_parse_result(layout, None).emit_bytecode();
+                let elf = object::File::parse(&*bytes).unwrap();
+
+                if arch.is_v3() {
+                    // v3 programs have no section headers; each section is a
+                    // segment of its own.
+                    let segments: Vec<u64> =
+                        elf.segments().map(|segment| segment.address()).collect();
+                    assert_eq!(segments, [rodata_vaddr, text_vaddr]);
+                } else {
+                    let address = |name| elf.section_by_name(name).unwrap().address();
+                    assert_eq!(address(".text"), text_vaddr);
+                    assert_eq!(address(".rodata"), rodata_vaddr);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_program_relinks_input_debug_info() {
+        use {
+            crate::debug::sample,
+            object::{Object as _, ObjectSection as _, ObjectSymbol as _},
+        };
+
+        for arch in [SbpfArch::V0, SbpfArch::V3] {
+            let mut layout = sample::layout(arch);
+            let text = layout.text_vaddr();
+            layout.debug_sections = sample::input_dwarf(4, &layout);
+
+            let bytes = Program::from_parse_result(layout, None).emit_bytecode();
+
+            let elf = object::File::parse(&*bytes).unwrap();
+            let sections: Vec<DebugSection> = elf
+                .sections()
+                .filter_map(|section| {
+                    let name = section.name().ok()?.strip_prefix(".debug_")?;
+                    let data = section.data().unwrap().to_vec();
+                    Some(DebugSection::new(&format!(".debug_{name}"), 0, data))
+                })
+                .collect();
+            let summary = sample::summarize(&sections);
+            let h = (
+                "h".to_string(),
+                vec![text + sample::H_OUT..text + sample::OUTPUT_TEXT_SIZE],
+            );
+            assert!(summary.ranges.contains(&h), "{arch:?}: {summary:?}");
+
+            // The symbol table names the functions that are left.
+            let symbol = |name| {
+                elf.symbols()
+                    .find(|symbol| symbol.name() == Ok(name))
+                    .map(|symbol| (symbol.address(), symbol.size(), symbol.kind()))
+            };
+            let function = object::SymbolKind::Text;
+            assert_eq!(symbol("f"), Some((text, 0x20, function)), "{arch:?}");
+            assert_eq!(symbol("g"), None, "{arch:?}");
+            assert_eq!(
+                symbol("h"),
+                Some((text + sample::H_OUT, 8, function)),
+                "{arch:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_release_program_has_no_symbol_table() {
+        use object::{Object as _, ObjectSection as _};
+
+        for arch in [SbpfArch::V0, SbpfArch::V3] {
+            let layout = parse("exit", arch).unwrap();
+            let bytes = Program::from_parse_result(layout, None).emit_bytecode();
+            let elf = object::File::parse(&*bytes).unwrap();
+            assert!(
+                elf.sections()
+                    .all(|section| !matches!(section.name(), Ok(".symtab" | ".strtab"))),
+                "{arch:?}"
+            );
         }
     }
 

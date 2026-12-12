@@ -53,6 +53,7 @@ pub(crate) fn canonicalize_control_flow_targets(nodes: &mut Vec<ASTNode>) -> Can
         let ASTNode::Instruction {
             instruction,
             offset,
+            ..
         } = node
         else {
             continue;

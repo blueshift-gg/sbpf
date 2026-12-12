@@ -20,7 +20,7 @@ use {
     },
     pest_derive::Parser,
     sbpf_common::{inst_param::Number, instruction::Instruction},
-    std::collections::HashMap,
+    std::collections::{HashMap, HashSet},
 };
 
 #[derive(Parser)]
@@ -79,7 +79,18 @@ pub struct ProgramLayout {
 
     pub arch: SbpfArch,
 
-    // Debug sections we came across while byteparsing
+    /// Size of `.text` before optimization.
+    pub input_text_size: u64,
+
+    /// Labels that start a function.
+    pub function_entries: HashSet<String>,
+
+    /// Debug sections from an input object file.
+    ///
+    /// Their DWARF addresses `.text` at [`Self::text_vaddr`] plus an
+    /// instruction's offset before optimization (its `origin`), and
+    /// `.rodata` at [`Self::input_rodata_vaddr`]. `Program::from_parse_result`
+    /// maps both to the emitted layout.
     pub debug_sections: Vec<DebugSection>,
 }
 
@@ -460,6 +471,7 @@ fn process_statement(pair: Pair<Rule>, ctx: &mut ParseContext) {
                             ctx.ast.nodes.push(ASTNode::Instruction {
                                 instruction,
                                 offset: ctx.text_offset,
+                                origin: None,
                             });
                             ctx.text_offset += size;
                         }
@@ -592,6 +604,7 @@ fn process_label(pair: Pair<Rule>, ctx: &mut ParseContext) {
                         ctx.ast.nodes.push(ASTNode::Instruction {
                             instruction,
                             offset: ctx.text_offset,
+                            origin: None,
                         });
                         ctx.text_offset += size;
                     }

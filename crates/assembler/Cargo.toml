@@ -24,7 +24,7 @@ sbpf-analyze = { workspace = true }
 sbpf-ir = { workspace = true }
 pest = "2.7"
 pest_derive = "2.7"
-gimli = { workspace = true, features = ["write"] }
+gimli = { workspace = true, features = ["read", "write"] }
 codespan = "0.13.1"
 sbpf-syscall-map = { workspace = true }
 
