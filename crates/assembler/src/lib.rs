@@ -826,6 +826,67 @@ message: .byte 0x41, 0x42, 0x0a, 0x23, 0x43, 0x44, 0x0a, 0x45
     }
 
     #[test]
+    fn test_assemble_lddw_text_label_with_zero_addend() {
+        let program = |operand: &str| {
+            format!(
+                "\
+.globl entrypoint
+entrypoint:
+    lddw r1, {operand}
+    exit
+target:
+    exit
+"
+            )
+        };
+        for arch in [SbpfArch::V0, SbpfArch::V3] {
+            let assembler = Assembler::new(AssemblerOption::default().with_arch(arch));
+            for (expression, equivalent) in [
+                ("target + 0", "target"),
+                (
+                    "target - 9223372036854775807 - 2 - entrypoint",
+                    "-9223372036854775785",
+                ),
+            ] {
+                let expected = assembler.assemble(&program(equivalent)).unwrap();
+                let actual = assembler.assemble(&program(expression)).unwrap();
+                assert_eq!(actual, expected, "{arch:?}: {expression}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_assemble_lddw_rodata_label_addends() {
+        let program = |instructions: &str| {
+            format!(
+                "\
+.globl entrypoint
+.equ ONE, 1
+entrypoint:
+    {instructions}
+    exit
+.rodata
+first: .byte 0x41
+middle: .byte 0x42
+second: .byte 0x43
+"
+            )
+        };
+        let expected_source = program("lddw r1, middle\n    lddw r2, middle\n    lddw r3, 2");
+        for arch in [SbpfArch::V0, SbpfArch::V3] {
+            let assembler = Assembler::new(AssemblerOption::default().with_arch(arch));
+            let expected = assembler.assemble(&expected_source).unwrap();
+            for instructions in [
+                "lddw r1, first + 1\n    lddw r2, second - 1\n    lddw r3, second - first",
+                "r1 = ONE + first ll\n    r2 = second - ONE ll\n    r3 = second - first ll",
+            ] {
+                let actual = assembler.assemble(&program(instructions)).unwrap();
+                assert_eq!(actual, expected, "{arch:?}: {instructions}");
+            }
+        }
+    }
+
+    #[test]
     fn test_assemble_label_arithmetic_rodata_length() {
         // The primary use case: compute string length via label subtraction
         let source = r#"

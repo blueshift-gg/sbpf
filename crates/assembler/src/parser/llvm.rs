@@ -1,5 +1,5 @@
 use {
-    super::{BPF_X, Rule, Section, common::*},
+    super::{BPF_X, ParseContext, Rule, Section, common::*},
     crate::{SbpfArch, errors::CompileError},
     pest::iterators::Pair,
     sbpf_common::{
@@ -11,10 +11,9 @@ use {
 
 pub(crate) fn process_instruction(
     pair: Pair<Rule>,
-    const_map: &HashMap<String, Number>,
-    label_offset_map: &HashMap<String, (Number, Section)>,
-    arch: SbpfArch,
+    ctx: &mut ParseContext,
 ) -> Result<Instruction, CompileError> {
+    let (const_map, label_offset_map, arch) = (&*ctx.const_map, &*ctx.label_offset_map, ctx.arch);
     let outer_span = pair.as_span();
     let outer_span_range = outer_span.start()..outer_span.end();
 
@@ -37,7 +36,7 @@ pub(crate) fn process_instruction(
             }
             Rule::instr_llvm_store_reg => return process_store_reg(inner, const_map, span_range),
             Rule::instr_llvm_lddw => {
-                return process_lddw(inner, const_map, label_offset_map, span_range);
+                return process_lddw(inner, ctx, span_range);
             }
             Rule::instr_llvm_endian => return process_endian(inner, span_range),
             Rule::instr_llvm_jump_uncond => {

@@ -80,6 +80,7 @@ pub struct AST {
     text_size: u64,
     rodata_size: u64,
     rodata_relocations: Vec<RodataRelocation>,
+    lddw_addends: HashMap<usize, i128>,
 }
 
 impl AST {
@@ -94,6 +95,12 @@ impl AST {
     pub fn add_rodata_relocation(&mut self, offset: u64, target: String) {
         self.rodata_relocations
             .push(RodataRelocation { offset, target });
+    }
+
+    pub(crate) fn set_lddw_addend(&mut self, position: usize, addend: i128) {
+        if addend != 0 {
+            self.lddw_addends.insert(position, addend);
+        }
     }
 
     pub(crate) fn function_entries(&self) -> &HashSet<String> {
@@ -420,8 +427,17 @@ fn resolve_label_references(
                         let ph_offset = 64 + (ph_count as u64 * 56) as i64;
                         *target_offset as i64 + ph_offset
                     };
-                    // Replace label with immediate value
-                    inst.imm = Some(Either::Right(Number::Addr(abs_offset)));
+                    let addend = ast.lddw_addends.get(&inst.span.start).copied().unwrap_or(0);
+                    if let Ok(address) = i64::try_from(i128::from(abs_offset) + addend) {
+                        inst.imm = Some(Either::Right(Number::Addr(address)));
+                    } else {
+                        errors.push(CompileError::ArithmeticError {
+                            error: "label address is out of range".to_string(),
+                            span: inst.span.clone(),
+                            custom_label: None,
+                        });
+                        continue;
+                    }
                 }
             }
 
