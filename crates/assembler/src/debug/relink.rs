@@ -146,13 +146,20 @@ fn convert_attributes<'d>(
         Some(attr) => read_unit.attr_address(attr.value())?,
         None => None,
     };
+    let (new_low_pc, mut new_high_pc) = match entry.attr(constants::DW_AT_high_pc) {
+        Some(attr) => convert_pc_bounds(read_unit, attr.value(), low_pc, map)?.unzip(),
+        None => (None, None),
+    };
     let convert_address = |address| map.pc(address).map(Address::Constant);
 
     for attr in &entry.attrs {
         let value = match (attr.name(), attr.value()) {
             // A GNU extension gimli cannot convert; it only refines locations.
             (constants::DW_AT_GNU_locviews, _) => None,
-            (constants::DW_AT_high_pc, value) => convert_high_pc(read_unit, value, low_pc, map)?,
+            (constants::DW_AT_low_pc, _) => new_low_pc
+                .or_else(|| low_pc.and_then(convert_address))
+                .map(AttributeValue::Address),
+            (constants::DW_AT_high_pc, _) => new_high_pc.take(),
             (constants::DW_AT_ranges, ReadValue::RangeListsRef(offset)) => convert_ranges(
                 unit,
                 read_unit.ranges_offset_from_raw(offset),
@@ -181,15 +188,15 @@ fn convert_attributes<'d>(
     Ok(())
 }
 
-/// `DW_AT_high_pc` is an address, or more often a length from `low_pc`; either
-/// way it has to follow the end of the function, which grows by any
-/// instructions inserted into it.
-fn convert_high_pc<'d>(
+/// Map both bounds of a contiguous range together. Its first instruction can
+/// be removed while later instructions in the same range survive.
+/// Preserve whether `DW_AT_high_pc` is an address or a length from `low_pc`.
+fn convert_pc_bounds<'d>(
     read_unit: read::UnitRef<'_, Reader<'d>>,
     value: ReadValue<Reader<'d>>,
     low_pc: Option<u64>,
     map: &AddressMap,
-) -> ConvertResult<Option<AttributeValue>> {
+) -> ConvertResult<Option<(Address, AttributeValue)>> {
     let Some(low_pc) = low_pc else {
         return Ok(None);
     };
@@ -200,14 +207,15 @@ fn convert_high_pc<'d>(
             None => return Ok(None),
         },
     };
-    let (Some(new_low_pc), Some(range)) = (map.pc(low_pc), map.range(low_pc..high_pc)) else {
+    let Some(range) = map.range(low_pc..high_pc) else {
         return Ok(None);
     };
-    Ok(Some(if is_length {
-        AttributeValue::Udata(range.end - new_low_pc)
+    let high_pc = if is_length {
+        AttributeValue::Udata(range.end - range.start)
     } else {
         AttributeValue::Address(Address::Constant(range.end))
-    }))
+    };
+    Ok(Some((Address::Constant(range.start), high_pc)))
 }
 
 fn convert_ranges<'d>(
@@ -250,19 +258,33 @@ fn convert_locations<'d>(
     let convert_address = |address| map.pc(address).map(Address::Constant);
     let mut locations = Vec::new();
     let mut input = read_unit.locations(offset)?;
-    while let Some(location) = input.next()? {
-        let Some(range) = map.range(location.range.begin..location.range.end) else {
-            continue;
+    while let Some(raw_location) = input.next_raw()? {
+        // The decoded iterator represents a default as an ordinary range.
+        // Preserve the entry kind so it still takes effect only as a fallback.
+        let (range, expression) = match raw_location {
+            read::RawLocListEntry::DefaultLocation { data } => (None, data),
+            raw_location => {
+                let Some(location) = input.convert_raw(raw_location)? else {
+                    continue;
+                };
+                let Some(range) = map.range(location.range.begin..location.range.end) else {
+                    continue;
+                };
+                (Some(range), location.data)
+            }
         };
-        let data = match unit.convert_expression(read_unit, location.data, &convert_address) {
+        let data = match unit.convert_expression(read_unit, expression, &convert_address) {
             Ok(data) => data,
             Err(ConvertError::InvalidAddress) => continue,
             Err(error) => return Err(error),
         };
-        locations.push(Location::StartEnd {
-            begin: Address::Constant(range.start),
-            end: Address::Constant(range.end),
-            data,
+        locations.push(match range {
+            Some(range) => Location::StartEnd {
+                begin: Address::Constant(range.start),
+                end: Address::Constant(range.end),
+                data,
+            },
+            None => Location::DefaultLocation { data },
         });
     }
     if locations.is_empty() {
@@ -347,5 +369,152 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_relink_preserves_unit_bounds_when_first_function_is_removed() {
+        let layout = sample::layout(SbpfArch::V3);
+        let text = layout.text_vaddr();
+        let map = AddressMap::new(&layout);
+
+        for high_pc_is_offset in [false, true] {
+            let mut dwarf = dwarf_v5();
+            let unit = &mut dwarf.unit;
+            let root = unit.root();
+            let dead = unit.add(root, DW_TAG_subprogram);
+            let live = unit.add(root, DW_TAG_subprogram);
+            for (id, start, end) in [
+                (root, G, INPUT_TEXT_SIZE),
+                (dead, G, H),
+                (live, H, INPUT_TEXT_SIZE),
+            ] {
+                let entry = unit.get_mut(id);
+                entry.set(
+                    DW_AT_low_pc,
+                    AttributeValue::Address(Address::Constant(text + start)),
+                );
+                let high_pc = if high_pc_is_offset {
+                    AttributeValue::Udata(end - start)
+                } else {
+                    AttributeValue::Address(Address::Constant(text + end))
+                };
+                entry.set(constants::DW_AT_high_pc, high_pc);
+            }
+
+            let output = relink_test_dwarf(&mut dwarf, &map);
+            let dwarf = read_test_dwarf(&output);
+            let unit = dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap();
+            let unit = unit.unit_ref(&dwarf);
+            let mut entries = unit.entries();
+            let root = entries.next_dfs().unwrap().unwrap();
+            let mut ranges = unit.die_ranges(root).unwrap();
+            assert_eq!(
+                ranges.next().unwrap(),
+                Some(read::Range {
+                    begin: text + H_OUT,
+                    end: text + OUTPUT_TEXT_SIZE,
+                }),
+                "high_pc is an offset: {high_pc_is_offset}"
+            );
+            assert_eq!(ranges.next().unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn test_relink_preserves_default_location() {
+        let layout = sample::unoptimized_layout(SbpfArch::V3);
+        let text = layout.text_vaddr();
+        let map = AddressMap::new(&layout);
+        let mut dwarf = dwarf_v5();
+        let unit = &mut dwarf.unit;
+        let variable = unit.add(unit.root(), constants::DW_TAG_variable);
+        let register = |n| {
+            let mut expression = write::Expression::new();
+            expression.op_reg(gimli::Register(n));
+            expression
+        };
+        let locations = unit.locations.add(LocationList(vec![
+            Location::StartEnd {
+                begin: Address::Constant(text),
+                end: Address::Constant(text + 8),
+                data: register(1),
+            },
+            Location::DefaultLocation { data: register(2) },
+        ]));
+        unit.get_mut(variable).set(
+            constants::DW_AT_location,
+            AttributeValue::LocationListRef(locations),
+        );
+
+        let output = relink_test_dwarf(&mut dwarf, &map);
+        let dwarf = read_test_dwarf(&output);
+        let unit = dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap();
+        let unit = unit.unit_ref(&dwarf);
+        let mut entries = unit.entries();
+        entries.next_dfs().unwrap().unwrap();
+        let variable = entries.next_dfs().unwrap().unwrap();
+        let Some(ReadValue::LocationListsRef(offset)) =
+            variable.attr_value(constants::DW_AT_location)
+        else {
+            panic!("expected a location list");
+        };
+        let mut locations = unit.locations(offset).unwrap();
+        let bounded = locations.next().unwrap().unwrap();
+        assert_eq!(
+            bounded.range,
+            read::Range {
+                begin: text,
+                end: text + 8,
+            }
+        );
+        assert_eq!(
+            bounded.data.operations(unit.encoding()).next().unwrap(),
+            Some(read::Operation::Register {
+                register: gimli::Register(1),
+            })
+        );
+        let Some(read::RawLocListEntry::DefaultLocation { data }) = locations.next_raw().unwrap()
+        else {
+            panic!("expected a default location after the bounded entry");
+        };
+        assert_eq!(
+            data.operations(unit.encoding()).next().unwrap(),
+            Some(read::Operation::Register {
+                register: gimli::Register(2),
+            })
+        );
+        assert!(locations.next_raw().unwrap().is_none());
+    }
+
+    fn dwarf_v5() -> write::DwarfUnit {
+        write::DwarfUnit::new(gimli::Encoding {
+            format: gimli::Format::Dwarf32,
+            version: 5,
+            address_size: 8,
+        })
+    }
+
+    fn relink_test_dwarf(dwarf: &mut write::DwarfUnit, map: &AddressMap) -> Vec<DebugSection> {
+        let mut sections = Sections::new(EndianVec::new(LittleEndian));
+        dwarf.write(&mut sections).unwrap();
+        let mut input = Vec::new();
+        sections
+            .for_each(|id, data| {
+                input.push(DebugSection::new(id.name(), 0, data.slice().to_vec()));
+                Ok::<_, ()>(())
+            })
+            .unwrap();
+        relink_dwarf(&input, map).unwrap()
+    }
+
+    fn read_test_dwarf(sections: &[DebugSection]) -> read::Dwarf<Reader<'_>> {
+        read::Dwarf::load(|id| {
+            let data = sections
+                .iter()
+                .find(|section| section.name() == id.name())
+                .map_or(&[][..], DebugSection::data);
+            Ok::<_, read::Error>(EndianSlice::new(data, LittleEndian))
+        })
+        .unwrap()
     }
 }
