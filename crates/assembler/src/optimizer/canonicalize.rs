@@ -2,7 +2,7 @@ use {
     crate::{
         CompileError,
         ast::AST,
-        astnode::{ASTNode, Label},
+        astnode::{ASTNode, Label, reserve_synthetic_label},
     },
     either::Either,
     sbpf_common::opcode::Opcode,
@@ -206,35 +206,18 @@ fn canonical_label_for_target(
         .entry(target_offset)
         .or_insert_with(|| {
             let label = Label {
-                name: next_temp_control_flow_target_label_name(target_offset, existing_labels),
+                name: reserve_synthetic_label(
+                    format!("{CONTROL_FLOW_TARGET_PREFIX}{target_offset}"),
+                    existing_labels,
+                ),
                 span: 0..0,
             };
-            existing_labels.insert(label.name.clone());
             label_at_offset.insert(target_offset, label.name.clone());
             labels_to_remove.insert(label.name.clone());
             label
         })
         .name
         .clone()
-}
-
-fn next_temp_control_flow_target_label_name(
-    offset: u64,
-    existing_labels: &HashSet<String>,
-) -> String {
-    let base = format!("{CONTROL_FLOW_TARGET_PREFIX}{offset}");
-    if !existing_labels.contains(&base) {
-        return base;
-    }
-
-    let mut suffix = 0;
-    loop {
-        let candidate = format!("{base}_{suffix}");
-        if !existing_labels.contains(&candidate) {
-            return candidate;
-        }
-        suffix += 1;
-    }
 }
 
 fn relative_control_flow_target(offset: u64, relative_offset: i64) -> Option<u64> {

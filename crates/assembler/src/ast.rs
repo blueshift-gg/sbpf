@@ -1,7 +1,7 @@
 use {
     crate::{
         CompileError, SbpfArch,
-        astnode::{ASTNode, ROData},
+        astnode::{ASTNode, ROData, reserve_synthetic_label},
         dynsym::{DynamicSymbolMap, RelDynMap, RelocationType},
         header::ProgramHeader,
         optimizer,
@@ -206,9 +206,11 @@ pub fn build_program(
                     if inst.is_syscall()
                     || (inst.opcode == Opcode::Lddw && matches!(&inst.imm, Some(Either::Left(_)))))
             }));
-    if !arch.is_v3() {
-        align_v0_rodata(&mut ast, program_is_static);
-    }
+    let alignment_padding = if arch.is_v3() {
+        0
+    } else {
+        align_v0_rodata(&mut ast, program_is_static)
+    };
     let (label_offset_map, numeric_labels) = label_offset_map(&ast);
 
     let label_resolution = resolve_label_references(
@@ -233,10 +235,13 @@ pub fn build_program(
     if !errors.is_empty() {
         Err(errors)
     } else {
+        let mut data_section =
+            DataSection::new(std::mem::take(&mut ast.rodata_nodes), ast.rodata_size);
+        data_section.alignment_padding = alignment_padding;
         Ok(ProgramLayout {
             code_section: CodeSection::new(std::mem::take(&mut ast.nodes), ast.text_size)
                 .with_arch(arch),
-            data_section: DataSection::new(std::mem::take(&mut ast.rodata_nodes), ast.rodata_size),
+            data_section,
             dynamic_symbols: label_resolution.dynamic_symbols,
             relocation_data: label_resolution.relocations,
             prog_is_static: program_is_static,
@@ -261,15 +266,16 @@ fn record_instruction_origins(ast: &mut AST) {
 /// On v0 rodata starts after the ELF header, the program headers and the text,
 /// which only makes it 8-aligned. Zero bytes in front of it move every rodata
 /// entry to an address that keeps the alignment it was laid out with.
-fn align_v0_rodata(ast: &mut AST, program_is_static: bool) {
+/// Returns the number of bytes inserted.
+fn align_v0_rodata(ast: &mut AST, program_is_static: bool) -> u64 {
     if ast.rodata_nodes.is_empty() || ast.rodata_alignment <= 1 {
-        return;
+        return 0;
     }
     let program_headers = if program_is_static { 0 } else { 3 };
     let start = 64 + program_headers * 56 + ast.text_size;
     let padding = start.next_multiple_of(ast.rodata_alignment) - start;
     if padding == 0 {
-        return;
+        return 0;
     }
     for node in &mut ast.rodata_nodes {
         if let ASTNode::ROData { offset, .. } = node {
@@ -279,11 +285,15 @@ fn align_v0_rodata(ast: &mut AST, program_is_static: bool) {
     for relocation in &mut ast.rodata_relocations {
         relocation.offset += padding;
     }
+    let name = reserve_synthetic_label(
+        String::from(".rodata.__v0_align"),
+        &mut reserved_label_names(ast),
+    );
     ast.rodata_nodes.insert(
         0,
         ASTNode::ROData {
             rodata: ROData {
-                name: String::from(".rodata.__v0_align"),
+                name,
                 args: vec![
                     Token::Directive(String::from("byte"), 0..1),
                     Token::VectorLiteral(vec![Number::Int(0); padding as usize], 0..1),
@@ -294,6 +304,38 @@ fn align_v0_rodata(ast: &mut AST, program_is_static: bool) {
         },
     );
     ast.rodata_size += padding;
+    padding
+}
+
+fn reserved_label_names(ast: &AST) -> HashSet<String> {
+    let mut names: HashSet<_> = ast
+        .rodata_relocations
+        .iter()
+        .map(|relocation| relocation.target.clone())
+        .collect();
+    for node in ast.nodes.iter().chain(&ast.rodata_nodes) {
+        match node {
+            ASTNode::Label { label, .. } => {
+                names.insert(label.name.clone());
+            }
+            ASTNode::ROData { rodata, .. } => {
+                names.insert(rodata.name.clone());
+            }
+            ASTNode::GlobalDecl { global_decl } => {
+                names.insert(global_decl.entry_label.clone());
+            }
+            ASTNode::Instruction { instruction, .. } => {
+                if let Some(Either::Left(label)) = &instruction.off {
+                    names.insert(label.clone());
+                }
+                if let Some(Either::Left(label)) = &instruction.imm {
+                    names.insert(label.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    names
 }
 
 /// Checks every instruction's operands against its opcode group before
@@ -960,6 +1002,38 @@ mod tests {
     }
 
     #[test]
+    fn test_v0_alignment_padding_preserves_function_relocation() {
+        for optimization in [
+            OptimizationConfig::disabled(),
+            OptimizationConfig::enabled(),
+        ] {
+            let mut ast = rodata_fn_relocation_ast(".rodata.__v0_align");
+            ast.set_rodata_alignment(64);
+            let layout = build_program(ast, SbpfArch::V0, optimization).unwrap();
+
+            let bytes = layout.data_section.bytecode();
+            assert_eq!(&bytes[16..24], &(layout.text_vaddr() << 32).to_le_bytes());
+        }
+    }
+
+    #[test]
+    fn test_v0_alignment_padding_cannot_satisfy_an_undefined_label() {
+        let mut ast = rodata_fn_relocation_ast("function");
+        ast.set_rodata_alignment(64);
+        ast.rodata_relocations[0].target = ".rodata.__v0_align".to_owned();
+
+        let Err(errors) = build_program(ast, SbpfArch::V0, OptimizationConfig::disabled()) else {
+            panic!("expected an undefined label");
+        };
+        assert!(errors.iter().any(|error| {
+            matches!(
+                error,
+                CompileError::UndefinedLabel { label, .. } if label == ".rodata.__v0_align"
+            )
+        }));
+    }
+
+    #[test]
     fn test_build_program_rodata_alignment_v3() {
         let mut ast = rodata_data_relocation_ast();
         ast.set_rodata_alignment(64);
@@ -975,7 +1049,7 @@ mod tests {
     #[test]
     fn test_build_program_rodata_fn_relocation_v0() {
         let result = build_program(
-            rodata_fn_relocation_ast(),
+            rodata_fn_relocation_ast("fn"),
             SbpfArch::V0,
             OptimizationConfig::default(),
         );
@@ -992,7 +1066,7 @@ mod tests {
     #[test]
     fn test_build_program_rodata_fn_relocation_v3() {
         let result = build_program(
-            rodata_fn_relocation_ast(),
+            rodata_fn_relocation_ast("fn"),
             SbpfArch::V3,
             OptimizationConfig::default(),
         );
@@ -1169,9 +1243,9 @@ mod tests {
     }
 
     // Test AST with a rodata relocation targeting a function in the text section.
-    fn rodata_fn_relocation_ast() -> AST {
+    fn rodata_fn_relocation_ast(name: &str) -> AST {
         let mut ast = AST::new();
-        ast.nodes.push(label_node("fn", 0));
+        ast.nodes.push(label_node(name, 0));
         ast.nodes
             .push(instruction_node(Opcode::Exit, 0, None, None));
         ast.rodata_nodes.push(ASTNode::ROData {
@@ -1185,7 +1259,7 @@ mod tests {
             },
             offset: 0,
         });
-        ast.add_rodata_relocation(0, "fn".to_string());
+        ast.add_rodata_relocation(0, name.to_owned());
         ast.set_text_size(8);
         ast.set_rodata_size(8);
         ast

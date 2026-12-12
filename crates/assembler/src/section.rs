@@ -121,6 +121,7 @@ pub struct DataSection {
     name: String,
     nodes: Vec<ASTNode>,
     size: u64,
+    pub(crate) alignment_padding: u64,
     offset: u64,
     vaddr: u64,
 }
@@ -131,6 +132,7 @@ impl DataSection {
             name: String::from(".rodata"),
             nodes,
             size,
+            alignment_padding: 0,
             offset: 0,
             vaddr: 0,
         }

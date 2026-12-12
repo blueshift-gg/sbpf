@@ -53,12 +53,15 @@ impl AddressMap {
         debug_assert!(moves.is_sorted_by_key(|m| m.origin));
 
         let input_rodata_vaddr = layout.input_rodata_vaddr();
+        // The caller already accounted for its prefix in the input layout.
+        let alignment_padding = layout.data_section.alignment_padding;
+        let input_rodata_size = layout.data_section.size() - alignment_padding;
         Self {
             text_vaddr: layout.text_vaddr(),
             input_text_size: layout.input_text_size,
             moves,
-            input_rodata: input_rodata_vaddr..input_rodata_vaddr + layout.data_section.size(),
-            rodata_vaddr: layout.rodata_vaddr(),
+            input_rodata: input_rodata_vaddr..input_rodata_vaddr + input_rodata_size,
+            rodata_vaddr: layout.rodata_vaddr() + alignment_padding,
         }
     }
 
