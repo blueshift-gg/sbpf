@@ -1,7 +1,7 @@
 use {
     crate::{errors::CompileError, parser::Token},
     sbpf_common::{inst_param::Number, instruction::Instruction},
-    std::ops::Range,
+    std::{collections::HashSet, ops::Range},
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -95,6 +95,23 @@ pub struct RodataDecl {
 pub struct Label {
     pub name: String,
     pub span: Range<usize>,
+}
+
+/// Reserves a name for a generated label. Seed `occupied` with the input
+/// definitions and references before creating labels.
+pub fn reserve_synthetic_label(base: String, occupied: &mut HashSet<String>) -> String {
+    if occupied.insert(base.clone()) {
+        return base;
+    }
+
+    let mut suffix = 0u64;
+    loop {
+        let candidate = format!("{base}_{suffix}");
+        if occupied.insert(candidate.clone()) {
+            return candidate;
+        }
+        suffix += 1;
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
