@@ -651,9 +651,9 @@ fn validate_immediate_range(inst: &Instruction) -> Result<(), CompileError> {
 
     let value = imm.to_i64();
 
-    // 64-bit ops (and `stdw`) sign-extend the immediate, so `0xffffffff` would run
-    // as -1. 32-bit ops and `stw` use only its low 32 bits, so there it means what
-    // it says. `lddw` carries wider constants.
+    // Instructions such as `mov64` and `stdw` sign-extend the immediate.
+    // 32-bit ops and `stw` accept the entire 32-bit bit pattern.
+    // `lddw` carries wider constants.
     let min = i64::from(i32::MIN);
     let max = if inst.opcode.is_32bit() || inst.opcode == Opcode::Stw {
         i64::from(u32::MAX)

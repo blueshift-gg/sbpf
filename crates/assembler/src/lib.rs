@@ -741,6 +741,7 @@ message: .byte 0x41, 0x42, 0x0a, 0x23, 0x43, 0x44, 0x0a, 0x45
             "if r1 == 0x100000001 goto +1",
             "mov64 r1, 0x80000000",
             "jeq r1, 0xffffffff, +1",
+            "jsgt32 r1, 0x100000000, +1",
             "stdw [r10-8], 0xdeadbeef",
             "mov32 r1, -0x80000001",
         ] {
@@ -783,6 +784,41 @@ message: .byte 0x41, 0x42, 0x0a, 0x23, 0x43, 0x44, 0x0a, 0x45
             let source = format!(".globl entrypoint\nentrypoint:\n    {instruction}\n    exit\n");
             assert!(assemble(&source).is_ok(), "`{instruction}` should assemble");
         }
+    }
+
+    #[test]
+    fn test_assemble_signed_jump32_immediate_bit_patterns() {
+        let assemble_jump = |jump| {
+            assemble(&format!(
+                ".globl entrypoint\nentrypoint:\n    {jump}\n    exit\n    exit\n"
+            ))
+            .unwrap()
+        };
+        for (hex, signed) in [
+            ("jsgt32 r1, 0xffffffff, +1", "jsgt32 r1, -1, +1"),
+            ("jsge32 r1, 0x80000000, +1", "jsge32 r1, -0x80000000, +1"),
+            ("jslt32 r1, 0xffffffff, +1", "jslt32 r1, -1, +1"),
+            ("jsle32 r1, 0x80000000, +1", "jsle32 r1, -0x80000000, +1"),
+            ("if w1 s> 0xffffffff goto +1", "if w1 s> -1 goto +1"),
+        ] {
+            assert_eq!(assemble_jump(hex), assemble_jump(signed), "{hex}");
+        }
+    }
+
+    #[test]
+    fn test_assemble_rejects_negative_hex_below_i64_min() {
+        for statement in [
+            "mov64 r1, -0xffffffffffffffff",
+            ".equ BAD, -0x8000000000000001\n    mov64 r1, BAD",
+        ] {
+            let source = format!(".globl entrypoint\nentrypoint:\n    {statement}\n    exit\n");
+            let errors = assemble(&source).unwrap_err();
+            assert!(errors.iter().any(|error| {
+                matches!(error, CompileError::InvalidNumber { number, .. } if number.starts_with("-0x"))
+            }));
+        }
+
+        assert!(assemble("entrypoint:\n    lddw r1, 0xffffffffffffffff\n    exit\n").is_ok());
     }
 
     #[test]
