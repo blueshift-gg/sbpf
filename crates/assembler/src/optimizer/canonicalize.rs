@@ -22,9 +22,19 @@ enum ControlFlowTarget {
     Call,
 }
 
-pub(crate) fn canonicalize_control_flow_targets(nodes: &mut Vec<ASTNode>) -> CanonicalizedTargets {
+pub(crate) fn canonicalize_control_flow_targets(
+    nodes: &mut Vec<ASTNode>,
+    rodata_nodes: &[ASTNode],
+) -> CanonicalizedTargets {
     let mut label_at_offset = HashMap::new();
-    let mut existing_labels = HashSet::new();
+    // Rodata names share the label namespace, so a synthetic label must not reuse one.
+    let mut existing_labels: HashSet<String> = rodata_nodes
+        .iter()
+        .filter_map(|node| match node {
+            ASTNode::ROData { rodata, .. } => Some(rodata.name.clone()),
+            _ => None,
+        })
+        .collect();
     let mut numeric_labels = Vec::new();
     let mut valid_target_offsets = HashSet::new();
 
