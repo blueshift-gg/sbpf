@@ -343,18 +343,19 @@ pub fn parse_number(pair: Pair<Rule>) -> Result<Number, CompileError> {
         return Ok(Number::Int(value));
     }
 
-    let mut sign: i64 = 1;
-    let value = if number_str.starts_with('-') {
-        sign = -1;
-        number_str.strip_prefix('-').unwrap()
-    } else {
-        number_str.as_str()
+    let (negative, magnitude) = match number_str.strip_prefix('-') {
+        Some(magnitude) => (true, magnitude),
+        None => (false, number_str.as_str()),
     };
 
-    if value.starts_with("0x") {
-        let hex_str = value.trim_start_matches("0x");
-        if let Ok(value) = u64::from_str_radix(hex_str, 16) {
-            return Ok(Number::Addr(sign.wrapping_mul(value as i64)));
+    if let Some(hex) = magnitude.strip_prefix("0x")
+        && let Ok(value) = u64::from_str_radix(hex, 16)
+    {
+        if !negative {
+            return Ok(Number::Addr(value as i64));
+        }
+        if let Ok(value) = i64::try_from(-i128::from(value)) {
+            return Ok(Number::Addr(value));
         }
     }
 
