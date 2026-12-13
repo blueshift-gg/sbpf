@@ -949,6 +949,65 @@ message: .byte 0x41, 0x42, 0x0a, 0x23, 0x43, 0x44, 0x0a, 0x45
     }
 
     #[test]
+    fn test_assemble_rejects_label_addresses_in_operand_arithmetic() {
+        for (instruction, operand) in [
+            ("lddw r1, target + 0", "target + 0"),
+            ("lddw r1, target - 1", "target - 1"),
+            (
+                "lddw r1, target + (end - target)",
+                "target + (end - target)",
+            ),
+            ("lddw r1, target * 1", "target * 1"),
+            ("lddw r1, target / 1", "target / 1"),
+            ("lddw r1, (target)", "(target)"),
+            ("mov64 r1, target + 0", "target + 0"),
+            ("r1 = target + 0 ll", "target + 0"),
+        ] {
+            let source = format!(
+                ".globl entrypoint\nentrypoint:\n    {instruction}\n    exit\ntarget:\n    \
+                 exit\nend:\n    exit\n"
+            );
+            let errors = assemble(&source).unwrap_err();
+            let start = source.find(operand).unwrap();
+            assert!(
+                matches!(
+                    errors.as_slice(),
+                    [CompileError::ArithmeticError { span, .. }]
+                        if *span == (start..start + operand.len())
+                ),
+                "{instruction}: {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_assemble_bare_labels_and_constant_label_expressions() {
+        let program = |instructions| {
+            format!(
+                ".globl entrypoint\nentrypoint:\n{instructions}\n    exit\n.rodata\nstart: .ascii \
+                 \"abc\"\nend: .byte 0\n"
+            )
+        };
+        for arch in [SbpfArch::V0, SbpfArch::V3] {
+            let assembler = Assembler::new(AssemblerOption::default().with_arch(arch));
+            let expected = assembler
+                .assemble(&program(
+                    "    lddw r1, start\n    lddw r2, 7\n    mov64 r3, 3",
+                ))
+                .unwrap();
+            for instructions in [
+                "    lddw r1, start\n    lddw r2, 2 * (end - start) + 1\n    mov64 r3, (end + 4) \
+                 - (start + 4)",
+                "    r1 = start ll\n    r2 = 2 * (end - start) + 1 ll\n    r3 = (end + 4) - \
+                 (start + 4)",
+            ] {
+                let result = assembler.assemble(&program(instructions)).unwrap();
+                assert_eq!(result, expected, "{arch:?}: {instructions}");
+            }
+        }
+    }
+
+    #[test]
     fn test_assemble_label_arithmetic_rodata_length() {
         // The primary use case: compute string length via label subtraction
         let source = r#"
@@ -1156,18 +1215,23 @@ entrypoint:
 
     #[test]
     fn test_assemble_label_arithmetic_cross_section_error() {
-        // Cross-section arithmetic should fail
-        let source = r#"
+        for operand in ["msg - entrypoint", "(msg + 0) - (entrypoint + 0)"] {
+            let source = format!(
+                r#"
         .globl entrypoint
         .rodata
         msg: .ascii "Hello"
         .text
         entrypoint:
-            mov64 r1, msg - entrypoint
+            mov64 r1, {operand}
             exit
-        "#;
-        let result = assemble(source);
-        assert!(result.is_err(), "Cross-section arithmetic should fail");
+        "#
+            );
+            assert!(matches!(
+                assemble(&source).unwrap_err().as_slice(),
+                [CompileError::CrossSectionArithmetic { .. }]
+            ));
+        }
     }
 
     #[test]

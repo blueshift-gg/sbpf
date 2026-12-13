@@ -51,10 +51,8 @@ pub(crate) fn parse_operand(
 
 /// Evaluate an expression used as an instruction operand.
 ///
-/// - A bare symbol not found in const_map or label_offset_map is returned as
-///   `Either::Left` for deferred resolution (e.g. `lddw r1, label`).
-/// - Multi-term expressions (arithmetic) resolve all symbols immediately from
-///   const_map and label_offset_map. Labels must be in the same section.
+/// Bare labels are resolved after layout. In arithmetic, section bases must
+/// cancel so the resulting operand can be encoded as a constant.
 fn eval_operand_expression(
     pair: Pair<Rule>,
     const_map: &HashMap<String, Number>,
@@ -63,77 +61,98 @@ fn eval_operand_expression(
     let span = pair.as_span();
     let span_range = span.start()..span.end();
 
-    let mut terms: Vec<Number> = Vec::new();
-    let mut ops: Vec<&str> = Vec::new();
-    let mut is_single_symbol = false;
-    let mut single_symbol_name = String::new();
-    let mut label_sections: Vec<(String, Section)> = Vec::new();
-
-    let inner_pairs: Vec<_> = pair.into_inner().collect();
-
-    // Check if this is a single bare symbol (no operators)
-    if inner_pairs.len() == 1 && inner_pairs[0].as_rule() == Rule::term {
-        let term_inners: Vec<_> = inner_pairs[0].clone().into_inner().collect();
-        if term_inners.len() == 1 && term_inners[0].as_rule() == Rule::symbol {
-            is_single_symbol = true;
-            single_symbol_name = term_inners[0].as_str().to_string();
-        }
+    let mut parts = pair.clone().into_inner();
+    if let Some(term) = parts.next()
+        && parts.next().is_none()
+        && term.as_rule() == Rule::term
+        && let Some(symbol) = term.into_inner().next()
+        && symbol.as_rule() == Rule::symbol
+    {
+        let name = symbol.as_str();
+        return Ok(match const_map.get(name) {
+            Some(value) => Either::Right(value.clone()),
+            None => Either::Left(name.to_owned()),
+        });
     }
 
-    // For a bare symbol not in const_map, defer resolution
-    if is_single_symbol {
-        if let Some(value) = const_map.get(&single_symbol_name) {
-            return Ok(Either::Right(value.clone()));
-        }
-        // Not in const_map — return as unresolved for build_program to handle
-        return Ok(Either::Left(single_symbol_name));
-    }
-
-    // Multi-term expression: resolve everything now
-    for inner in inner_pairs {
-        match inner.as_rule() {
-            Rule::term => {
-                let val =
-                    eval_operand_term(inner, const_map, label_offset_map, &mut label_sections)?;
-                terms.push(val);
-            }
-            Rule::bin_op => {
-                ops.push(match inner.as_str() {
-                    "+" => "+",
-                    "-" => "-",
-                    "*" => "*",
-                    "/" => "/",
-                    _ => "+",
-                });
-            }
-            _ => {}
-        }
-    }
-
-    // Bounds check: all labels in the expression must be from the same section
-    if label_sections.len() > 1 {
-        let first_section = label_sections[0].1;
-        for (name, section) in &label_sections[1..] {
-            if *section != first_section {
-                return Err(CompileError::CrossSectionArithmetic {
-                    label1: label_sections[0].0.clone(),
-                    label2: name.clone(),
-                    span: span_range,
-                    custom_label: None,
-                });
-            }
-        }
-    }
-
-    if terms.is_empty() {
-        return Err(CompileError::ParseError {
-            error: "Invalid operand expression".to_string(),
+    let value = eval_arithmetic_expression(pair, const_map, label_offset_map)?;
+    if value.base.is_some() {
+        return Err(CompileError::ArithmeticError {
+            error: "Label arithmetic must evaluate to a constant. Use a bare label with lddw to \
+                    load an address."
+                .to_string(),
             span: span_range,
             custom_label: None,
         });
     }
+    Ok(Either::Right(value.number))
+}
 
-    fold_binary_ops(terms, &ops, span_range).map(Either::Right)
+// A label contributes both its numeric offset and its section's unknown base.
+struct OperandValue<'a> {
+    number: Number,
+    base: Option<SectionBase<'a>>,
+}
+
+struct SectionBase<'a> {
+    label: &'a str,
+    section: Section,
+    coefficient: isize,
+}
+
+impl From<Number> for OperandValue<'_> {
+    fn from(number: Number) -> Self {
+        Self { number, base: None }
+    }
+}
+
+fn eval_arithmetic_expression<'a>(
+    pair: Pair<'a, Rule>,
+    const_map: &HashMap<String, Number>,
+    label_offset_map: &HashMap<String, (Number, Section)>,
+) -> Result<OperandValue<'a>, CompileError> {
+    let span = pair.as_span();
+    let span = span.start()..span.end();
+    let mut terms = Vec::new();
+    let mut ops = Vec::new();
+    let mut base: Option<SectionBase<'a>> = None;
+    let mut parts = pair.into_inner();
+    while let Some(term) = parts.next() {
+        let value = eval_operand_term(term, const_map, label_offset_map)?;
+        let next_op = parts.next().map(|op| op.as_str());
+        if let Some(mut term_base) = value.base {
+            let previous_op = ops.last().copied();
+            // A term in a product must already be independent of section bases.
+            if matches!(previous_op, Some("*" | "/")) || matches!(next_op, Some("*" | "/")) {
+                return Err(CompileError::ArithmeticError {
+                    error: "Multiplication and division require constant operands".to_string(),
+                    span,
+                    custom_label: None,
+                });
+            }
+            if previous_op == Some("-") {
+                term_base.coefficient = -term_base.coefficient;
+            }
+            if let Some(accumulated) = &base {
+                if accumulated.section != term_base.section {
+                    return Err(CompileError::CrossSectionArithmetic {
+                        label1: accumulated.label.to_owned(),
+                        label2: term_base.label.to_owned(),
+                        span,
+                        custom_label: None,
+                    });
+                }
+                term_base.coefficient += accumulated.coefficient;
+                term_base.label = accumulated.label;
+            }
+            base = (term_base.coefficient != 0).then_some(term_base);
+        }
+        terms.push(value.number);
+        ops.extend(next_op);
+    }
+
+    let number = fold_binary_ops(terms, &ops, span)?;
+    Ok(OperandValue { number, base })
 }
 
 /// Fold `terms[0] ops[0] terms[1] ...` into one value. `*` and `/` bind tighter
@@ -199,43 +218,36 @@ fn apply_binary_op(
     })
 }
 
-fn eval_operand_term(
-    pair: Pair<Rule>,
+fn eval_operand_term<'a>(
+    pair: Pair<'a, Rule>,
     const_map: &HashMap<String, Number>,
     label_offset_map: &HashMap<String, (Number, Section)>,
-    label_sections: &mut Vec<(String, Section)>,
-) -> Result<Number, CompileError> {
+) -> Result<OperandValue<'a>, CompileError> {
     let span = pair.as_span();
     let span_range = span.start()..span.end();
 
     for inner in pair.into_inner() {
         match inner.as_rule() {
             Rule::expression => {
-                // Parenthesized sub-expression — recurse, but must fully resolve
-                let result = eval_operand_expression(inner, const_map, label_offset_map)?;
-                return match result {
-                    Either::Right(val) => Ok(val),
-                    Either::Left(name) => Err(CompileError::ParseError {
-                        error: format!(
-                            "Cannot use unresolved symbol '{}' in arithmetic expression",
-                            name
-                        ),
-                        span: span_range,
-                        custom_label: None,
-                    }),
-                };
+                return eval_arithmetic_expression(inner, const_map, label_offset_map);
             }
             Rule::number => {
-                return parse_number(inner);
+                return parse_number(inner).map(OperandValue::from);
             }
             Rule::symbol => {
-                let name = inner.as_str().to_string();
-                if let Some(value) = const_map.get(&name) {
-                    return Ok(value.clone());
+                let name = inner.as_str();
+                if let Some(value) = const_map.get(name) {
+                    return Ok(value.clone().into());
                 }
-                if let Some((value, section)) = label_offset_map.get(&name) {
-                    label_sections.push((name, *section));
-                    return Ok(value.clone());
+                if let Some((value, section)) = label_offset_map.get(name) {
+                    return Ok(OperandValue {
+                        number: value.clone(),
+                        base: Some(SectionBase {
+                            label: name,
+                            section: *section,
+                            coefficient: 1,
+                        }),
+                    });
                 }
                 return Err(CompileError::ParseError {
                     error: format!("Undefined symbol '{}' in arithmetic expression", name),
