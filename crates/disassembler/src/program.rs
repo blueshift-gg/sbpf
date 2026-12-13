@@ -497,6 +497,7 @@ impl Program {
                 .find(|h| h.sh_offset as usize == rodata_entry.offset)?;
             rodata_header.sh_addr
         };
+        vaddr.checked_add(rodata_entry.data.len() as u64)?;
 
         // Check for .data.rel.ro section and combine if present.
         if let Some(data_rel_ro_entry) = self
@@ -509,8 +510,21 @@ impl Program {
                 .iter()
                 .find(|h| h.sh_offset as usize == data_rel_ro_entry.offset);
 
-            if let Some(drr_header) = data_rel_ro_header {
-                let drr_end = drr_header.sh_addr + drr_header.sh_size;
+            // Both sections are mapped from the file, so like the loader,
+            // don't build a combined range longer than the file's section data.
+            let file_end = self
+                .section_header_entries
+                .iter()
+                .map(|e| e.offset + e.data.len())
+                .max()
+                .unwrap_or(0);
+
+            if let Some(drr_header) = data_rel_ro_header
+                && drr_header.sh_addr >= vaddr
+                && let Some(drr_end) = drr_header.sh_addr.checked_add(drr_header.sh_size)
+                && drr_end - vaddr <= file_end as u64
+            {
+                let drr_offset = (drr_header.sh_addr - vaddr) as usize;
                 let total_size = (drr_end - vaddr) as usize;
 
                 // Allocate combined buffer.
@@ -521,7 +535,6 @@ impl Program {
                 combined[..rodata_len].copy_from_slice(&rodata_entry.data[..rodata_len]);
 
                 // Copy .data.rel.ro at its offset relative to rodata base.
-                let drr_offset = (drr_header.sh_addr - vaddr) as usize;
                 let drr_len = data_rel_ro_entry.data.len().min(total_size - drr_offset);
                 combined[drr_offset..drr_offset + drr_len]
                     .copy_from_slice(&data_rel_ro_entry.data[..drr_len]);
@@ -617,6 +630,7 @@ mod tests {
         crate::{
             elf_header::{E_MACHINE, E_MACHINE_SBPF, EI_OSABI_LINUX, ELFHeader},
             program::Program,
+            section_header::{SectionHeader, SectionHeaderType},
             section_header_entry::SectionHeaderEntry,
         },
         hex_literal::hex,
@@ -854,6 +868,76 @@ mod tests {
             ixs[0].as_ref().unwrap_left().opcode,
             sbpf_common::opcode::Opcode::Jset32Imm
         );
+    }
+
+    #[test]
+    fn test_to_ixs_data_rel_ro_outside_rodata_range() {
+        // Keep the file offsets fixed while varying the virtual addresses.
+        let to_rodata = |rodata_addr: u64, drr_addr: u64| {
+            let header = |sh_addr: u64, sh_offset: u64| SectionHeader {
+                sh_name: 0,
+                sh_type: SectionHeaderType::SHT_PROGBITS,
+                sh_flags: 0,
+                sh_addr,
+                sh_offset,
+                sh_size: 8,
+                sh_link: 0,
+                sh_info: 0,
+                sh_addralign: 8,
+                sh_entsize: 0,
+            };
+            let elf_header = ELFHeader {
+                ei_magic: [127, 69, 76, 70],
+                ei_class: 2,
+                ei_data: 1,
+                ei_version: 1,
+                ei_osabi: 0,
+                ei_abiversion: 0,
+                ei_pad: [0; 7],
+                e_type: 0,
+                e_machine: E_MACHINE_SBPF,
+                e_version: 0,
+                e_entry: 0,
+                e_phoff: 0,
+                e_shoff: 0,
+                e_flags: 0,
+                e_ehsize: 0,
+                e_phentsize: 0,
+                e_phnum: 0,
+                e_shentsize: 0,
+                e_shnum: 0,
+                e_shstrndx: 0,
+            };
+            let program = Program {
+                elf_header,
+                program_headers: vec![],
+                section_headers: vec![header(rodata_addr, 0x100), header(drr_addr, 0x108)],
+                section_header_entries: vec![
+                    SectionHeaderEntry::new(
+                        ".text\0".to_string(),
+                        0,
+                        vec![0x95, 0, 0, 0, 0, 0, 0, 0],
+                    )
+                    .unwrap(),
+                    SectionHeaderEntry::new(".rodata\0".to_string(), 0x100, vec![1; 8]).unwrap(),
+                    SectionHeaderEntry::new(".data.rel.ro\0".to_string(), 0x108, vec![2; 8])
+                        .unwrap(),
+                ],
+                relocations: vec![],
+            };
+            program
+                .to_ixs()
+                .unwrap()
+                .value
+                .rodata
+                .map(|rodata| rodata.data)
+        };
+
+        assert_eq!(to_rodata(0x100, 0x108), Some([[1u8; 8], [2u8; 8]].concat()));
+        assert_eq!(to_rodata(0x100, 0x10), Some(vec![1u8; 8]));
+        assert_eq!(to_rodata(0x100, 0x100_0000_0000), Some(vec![1u8; 8]));
+        assert_eq!(to_rodata(u64::MAX - 15, u64::MAX - 7), Some(vec![1u8; 8]));
+        assert_eq!(to_rodata(u64::MAX, u64::MAX), None);
     }
 
     #[test]
