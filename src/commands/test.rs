@@ -1,13 +1,16 @@
 use {
-    super::common::{
-        built_program_files, cargo, cargo_metadata, deploy_dir, keypair_file, program_file,
-        program_names,
+    super::{
+        common::{
+            built_program_files, cargo, cargo_metadata, deploy_dir, keypair_file, program_file,
+            program_names,
+        },
+        deploy::{DEFAULT_RPC_TARGET, DeployArgs, deploy},
     },
     anyhow::{Error, Result, bail},
     std::{fs, io, path::Path, process::Command},
 };
 
-pub fn test(legacy: bool) -> Result<(), Error> {
+pub fn test(legacy: bool, deployed_to: Option<&str>) -> Result<(), Error> {
     println!("🧪 Running tests");
 
     let project = Path::new(".");
@@ -34,14 +37,18 @@ pub fn test(legacy: bool) -> Result<(), Error> {
     match (has_cargo, has_package_json) {
         (true, _) => run_rust_tests(project, &deploy_dir)?,
         (false, true) => {
-            crate::commands::deploy::deploy(
-                crate::commands::deploy::DeployArgs::default(),
-                legacy,
-            )?;
+            let rpc_target = match deployed_to {
+                Some(target) => target,
+                None => {
+                    deploy(&DeployArgs::default(), legacy)?;
+                    DEFAULT_RPC_TARGET
+                }
+            };
 
             let status = Command::new("yarn")
                 .arg("test")
                 .env("SBF_OUT_DIR", fs::canonicalize(&deploy_dir)?)
+                .env("SBPF_RPC_URL", rpc_url(rpc_target))
                 .status()?;
 
             if !status.success() {
@@ -59,6 +66,17 @@ pub fn test(legacy: bool) -> Result<(), Error> {
 
     println!("✅ Tests completed successfully!");
     Ok(())
+}
+
+// Match the Solana CLI's cluster aliases so web3.js receives an HTTP(S) URL.
+fn rpc_url(target: &str) -> &str {
+    match target {
+        "m" | "mainnet-beta" => "https://api.mainnet.solana.com",
+        "t" | "testnet" => "https://api.testnet.solana.com",
+        "d" | "devnet" => "https://api.devnet.solana.com",
+        "l" | "localhost" => "http://localhost:8899",
+        url => url,
+    }
 }
 
 fn run_rust_tests(project: &Path, deploy_dir: &Path) -> Result<()> {

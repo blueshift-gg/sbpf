@@ -114,3 +114,63 @@ fn init_does_not_replace_an_existing_keypair() {
 
     fs::remove_dir_all(root).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn typescript_e2e_deploys_once_and_tests_the_same_rpc() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let project = temp_dir();
+    fs::create_dir_all(project.join("src/demo")).unwrap();
+    fs::write(project.join("src/demo/demo.s"), PROGRAM).unwrap();
+    fs::write(project.join("package.json"), "{}").unwrap();
+
+    let bin = project.join("bin");
+    fs::create_dir(&bin).unwrap();
+    for (name, body) in [
+        ("solana", "printf 'deploy %s\\n' \"$7\""),
+        ("yarn", "printf 'yarn %s %s\\n' \"$*\" \"$SBPF_RPC_URL\""),
+    ] {
+        let path = bin.join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    for (args, target, url) in [
+        (
+            &["e2e", "demo", "http://127.0.0.1:9900"][..],
+            "http://127.0.0.1:9900",
+            "http://127.0.0.1:9900",
+        ),
+        (
+            &["e2e", "demo", "d"][..],
+            "d",
+            "https://api.devnet.solana.com",
+        ),
+        (&["e2e"][..], "localhost", "http://localhost:8899"),
+        (&["test"][..], "localhost", "http://localhost:8899"),
+    ] {
+        let output = sbpf(&project)
+            .env("PATH", &bin)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let commands: Vec<_> = stdout
+            .lines()
+            .filter(|line| line.starts_with("deploy ") || line.starts_with("yarn "))
+            .collect();
+        assert_eq!(
+            commands,
+            [format!("deploy {target}"), format!("yarn test {url}")],
+            "{args:?}"
+        );
+    }
+
+    fs::remove_dir_all(project).unwrap();
+}

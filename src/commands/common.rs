@@ -214,7 +214,8 @@ const program = programKeypair.publicKey
 const signerSeed = JSON.parse(process.env.SIGNER!)
 const signer = Keypair.fromSecretKey(new Uint8Array(signerSeed))
 
-const connection = new Connection("http://127.0.0.1:8899", {
+const rpcUrl = process.env.SBPF_RPC_URL ?? "http://127.0.0.1:8899"
+const connection = new Connection(rpcUrl, {
     commitment: "confirmed"
 })
 
@@ -228,7 +229,10 @@ const confirm = async (signature: string): Promise<string> => {
 }
 
 const log = async (signature: string): Promise<string> => {
-    console.log(`Transaction successful! https://explorer.solana.com/tx/${signature}?cluster=custom&customUrl=http%3A%2F%2Flocalhost%3A8899`)
+    const transaction = ["http://localhost:8899", "http://127.0.0.1:8899"].includes(rpcUrl)
+        ? `https://explorer.solana.com/tx/${signature}?cluster=custom&customUrl=http%3A%2F%2Flocalhost%3A8899`
+        : signature
+    console.log(`Transaction successful! ${transaction}`)
     return signature
 }
 
