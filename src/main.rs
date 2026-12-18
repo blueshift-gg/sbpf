@@ -51,12 +51,8 @@ fn main() -> Result<(), Error> {
         Commands::Init(args) => init(args, legacy),
         Commands::Build(args) => build(args, legacy),
         Commands::Deploy(args) => deploy(args, legacy),
-        Commands::Test => test(legacy),
-        Commands::E2E(args) => {
-            build(BuildArgs::default(), legacy)?;
-            deploy(args, legacy)?;
-            test(legacy)
-        }
+        Commands::Test => test(legacy, None),
+        Commands::E2E(args) => test(legacy, Some(args)),
         Commands::Clean => clean(legacy),
         Commands::Debug(args) => debug(args),
         Commands::Disassemble(args) => disassemble(args),

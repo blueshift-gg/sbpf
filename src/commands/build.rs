@@ -239,26 +239,30 @@ fn compile_result(path: &str, deploy: &Path, debug: bool, arch: SbpfArch) -> Res
 pub fn build(args: BuildArgs, legacy: bool) -> Result<()> {
     let project = Path::new(".");
     let is_local_build = args.input.is_some();
-    let deploy = match args.deploy_dir {
+    let deploy = match &args.deploy_dir {
         Some(dir) => PathBuf::from(dir),
         None if is_local_build => project.to_path_buf(),
         None => deploy_dir(project, legacy)?,
     };
 
-    create_dir_all(&deploy)?;
     if let Some(input) = args.input {
+        create_dir_all(&deploy)?;
         return compile_result(&input, &deploy, args.debug, args.arch.into());
     }
+    build_programs(&deploy, &program_names(project)?, &args)
+}
 
-    if !project.join("src").is_dir() {
+pub(super) fn build_programs(deploy: &Path, names: &[String], args: &BuildArgs) -> Result<()> {
+    if !Path::new("src").is_dir() {
         bail!(
             "Run this command from the root of an sbpf project containing 'src', or create one \
              with `sbpf init`."
         );
     }
 
-    for name in program_names(project)? {
-        let keypair = keypair_file(&deploy, &name);
+    create_dir_all(deploy)?;
+    for name in names {
+        let keypair = keypair_file(deploy, name);
         if !keypair.is_file() {
             match create_keypair(&keypair) {
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists && keypair.is_file() => {
@@ -270,7 +274,7 @@ pub fn build(args: BuildArgs, legacy: bool) -> Result<()> {
         }
         compile_result(
             &format!("src/{name}/{name}.s"),
-            &deploy,
+            deploy,
             args.debug,
             args.arch.into(),
         )?;
