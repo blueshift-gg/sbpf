@@ -184,7 +184,8 @@ pub const PACKAGE_JSON: &str = r#"{
   "main": "index.js",
   "license": "MIT",
   "scripts": {
-    "test": "KEYPAIR=$(solana config get | grep Keypair | cut -b 15-) && cross-env SIGNER=$(cat $KEYPAIR) mocha --import=tsx tests/**/*.ts"
+    "test": "yarn run test:program \"tests/**/*.ts\"",
+    "test:program": "KEYPAIR=$(solana config get | grep Keypair | cut -b 15-) && cross-env SIGNER=$(cat $KEYPAIR) mocha --import=tsx"
   },
   "dependencies": {
     "@solana/web3.js": "^1.91.8"

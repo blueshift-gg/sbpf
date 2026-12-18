@@ -5,21 +5,13 @@ use {
     std::{io, path::Path, process::Command},
 };
 
-pub const DEFAULT_RPC_TARGET: &str = "localhost";
-
 #[derive(Args, Default)]
 pub struct DeployArgs {
     pub name: Option<String>,
     pub url: Option<String>,
 }
 
-impl DeployArgs {
-    pub fn rpc_target(&self) -> &str {
-        self.url.as_deref().unwrap_or(DEFAULT_RPC_TARGET)
-    }
-}
-
-fn deploy_program(deploy: &Path, program_name: &str, url: &str) -> Result<(), Error> {
+pub(super) fn deploy_program(deploy: &Path, program_name: &str, url: &str) -> Result<()> {
     let program_id_file = keypair_file(deploy, program_name);
     let program_file = program_file(deploy, program_name);
 
@@ -53,8 +45,8 @@ fn deploy_program(deploy: &Path, program_name: &str, url: &str) -> Result<(), Er
     Ok(())
 }
 
-pub fn deploy(args: &DeployArgs, legacy: bool) -> Result<(), Error> {
-    let url = args.rpc_target();
+pub fn deploy(args: DeployArgs, legacy: bool) -> Result<(), Error> {
+    let url = args.url.as_deref().unwrap_or("localhost");
     let project = Path::new(".");
     let deploy = deploy_dir(project, legacy)?;
     if let Some(program_name) = args.name.as_deref() {

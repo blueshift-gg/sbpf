@@ -50,13 +50,9 @@ fn main() -> Result<(), Error> {
     match cli.command {
         Commands::Init(args) => init(args, legacy),
         Commands::Build(args) => build(args, legacy),
-        Commands::Deploy(args) => deploy(&args, legacy),
+        Commands::Deploy(args) => deploy(args, legacy),
         Commands::Test => test(legacy, None),
-        Commands::E2E(args) => {
-            build(BuildArgs::default(), legacy)?;
-            deploy(&args, legacy)?;
-            test(legacy, Some(args.rpc_target()))
-        }
+        Commands::E2E(args) => test(legacy, Some(args)),
         Commands::Clean => clean(legacy),
         Commands::Debug(args) => debug(args),
         Commands::Disassemble(args) => disassemble(args),
