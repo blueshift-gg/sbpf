@@ -536,17 +536,23 @@ fn resolve_label_references(
     }
 
     // Set entry point offset if a GlobalDecl was specified
-    let entry_label = ast.nodes.iter().find_map(|node| {
+    let entry_decl = ast.nodes.iter().find_map(|node| {
         if let ASTNode::GlobalDecl { global_decl } = node {
-            Some(global_decl.entry_label.clone())
+            Some(global_decl)
         } else {
             None
         }
     });
-    if let Some(entry_label) = entry_label
-        && let Some(offset) = label_offset_map.get(&entry_label)
-    {
-        dynamic_symbols.add_entry_point(entry_label, *offset);
+    if let Some(decl) = entry_decl {
+        if let Some(&offset) = label_offset_map.get(&decl.entry_label) {
+            dynamic_symbols.add_entry_point(decl.entry_label.clone(), offset);
+        } else {
+            errors.push(CompileError::UndefinedLabel {
+                label: decl.entry_label.clone(),
+                span: decl.span.clone(),
+                custom_label: Some("Undefined entry point label".to_string()),
+            });
+        }
     }
 
     // Resolve rodata relocations and write their target addresses.

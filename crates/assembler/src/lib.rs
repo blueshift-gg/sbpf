@@ -606,6 +606,21 @@ mod tests {
     }
 
     #[test]
+    fn test_assemble_undefined_entry_point() {
+        let directive = ".globl intened";
+        let source = format!("{directive}\nintended:\n    exit\n");
+        let errors = assemble(&source).unwrap_err();
+        assert!(
+            matches!(
+                errors.as_slice(),
+                [CompileError::UndefinedLabel { label, span, .. }]
+                    if label == "intened" && span == &(0..directive.len())
+            ),
+            "unexpected errors: {errors:?}"
+        );
+    }
+
+    #[test]
     fn test_assemble_extern_directive() {
         let source = r#"
         .globl entrypoint
