@@ -480,6 +480,18 @@ fn resolve_label_references(
 
                 if let Some(target_offset) = target_offset {
                     let rel_offset = (target_offset as i64 - *offset as i64) / 8 - 1;
+                    if i16::try_from(rel_offset).is_err() {
+                        errors.push(CompileError::BytecodeError {
+                            error: format!(
+                                "jump target '{label}' is {rel_offset} instructions away, which \
+                                 is outside {}..={}",
+                                i16::MIN,
+                                i16::MAX
+                            ),
+                            span: inst.span.clone(),
+                            custom_label: Some("Branch target out of range".to_string()),
+                        });
+                    }
                     inst.off = Some(Either::Right(rel_offset as i16));
                 }
             } else if inst.opcode == Opcode::Call
