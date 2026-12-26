@@ -11,7 +11,7 @@ pub struct DeployArgs {
     pub url: Option<String>,
 }
 
-fn deploy_program(deploy: &Path, program_name: &str, url: &str) -> Result<(), Error> {
+pub(super) fn deploy_program(deploy: &Path, program_name: &str, url: &str) -> Result<()> {
     let program_id_file = keypair_file(deploy, program_name);
     let program_file = program_file(deploy, program_name);
 
