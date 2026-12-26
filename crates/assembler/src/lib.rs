@@ -739,6 +739,39 @@ message: .byte 0x41, 0x42, 0x0a, 0x23, 0x43, 0x44, 0x0a, 0x45
     }
 
     #[test]
+    fn test_assemble_jump_out_of_range_errors() {
+        let forward = |filler: usize| {
+            format!(
+                "entrypoint:\n    ja target\n{}target:\n    exit\n",
+                "    mov64 r0, 0\n".repeat(filler)
+            )
+        };
+        let backward = |filler: usize| {
+            format!(
+                "entrypoint:\ntarget:\n{}    ja target\n    exit\n",
+                "    mov64 r0, 0\n".repeat(filler)
+            )
+        };
+
+        assert!(assemble(&forward(32767)).is_ok());
+        assert!(assemble(&backward(32767)).is_ok());
+
+        for source in [forward(32768), backward(32768)] {
+            let errors = assemble(&source).unwrap_err();
+            assert_eq!(errors.len(), 1, "unexpected errors: {errors:?}");
+            assert!(
+                matches!(
+                    &errors[0],
+                    CompileError::BytecodeError { custom_label, .. }
+                        if custom_label.as_deref() == Some("Branch target out of range")
+                ),
+                "unexpected error: {:?}",
+                errors[0]
+            );
+        }
+    }
+
+    #[test]
     fn test_assemble_immediate_out_of_range_errors() {
         // `imm` holds 32 bits and wider values used to lose their high half, so
         // `mov64 r1, 0x100000001` assembled as `mov64 r1, 0x1`. Values above
