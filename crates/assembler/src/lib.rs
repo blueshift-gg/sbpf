@@ -1155,6 +1155,35 @@ message: .byte 0x41, 0x42, 0x0a, 0x23, 0x43, 0x44, 0x0a, 0x45
     }
 
     #[test]
+    fn test_assemble_unlabelled_rodata_lines() {
+        let program = |rodata: &str| {
+            format!(
+                ".globl entrypoint\nentrypoint:\n    lddw r1, numbers\n    lddw r2, after\n    \
+                 mov64 r3, after - numbers\n    exit\n.rodata\n{rodata}\n"
+            )
+        };
+        let split = program(
+            ".byte 9\nnumbers:\n.byte 1, 2\n.short 3\n.ascii \"hi\"\n.quad entrypoint\nafter: \
+             .byte 7",
+        );
+        let labelled = program(
+            "a: .byte 9\nnumbers: .byte 1, 2\nb: .short 3\nc: .ascii \"hi\"\nd: .quad \
+             entrypoint\nafter: .byte 7",
+        );
+
+        for arch in [SbpfArch::V0, SbpfArch::V3] {
+            let assembler = Assembler::new(AssemblerOption::default().with_arch(arch));
+            assert_eq!(
+                assembler.assemble(&split).unwrap(),
+                assembler.assemble(&labelled).unwrap()
+            );
+        }
+
+        let out_of_range = program("numbers: .byte 1\n.byte 256\nafter: .byte 7");
+        assert!(assemble(&out_of_range).is_err());
+    }
+
+    #[test]
     fn test_assemble_label_arithmetic_macro_e2e() {
         // Full end-to-end test with macro expansion + label arithmetic
         let source = r#"
