@@ -114,3 +114,54 @@ fn init_does_not_replace_an_existing_keypair() {
 
     fs::remove_dir_all(root).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn ts_e2e_skips_only_programs_already_deployed_locally() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Run the real CLI and record each deployment (program file and RPC) and test command.
+    let root = temp_dir();
+    for (name, args) in [("solana", "${3##*/} $7"), ("yarn", "yarn $*")] {
+        let path = root.join(name);
+        fs::write(&path, format!("#!/bin/sh\necho \"{args}\" >> calls\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    success(
+        sbpf(&root)
+            .env("PATH", &root)
+            .args(["init", "alpha", "--ts-tests"]),
+    );
+    let project = root.join("alpha");
+    fs::create_dir(project.join("src/beta")).unwrap();
+    fs::write(project.join("src/beta/beta.s"), PROGRAM).unwrap();
+
+    let run = |args: &[&str]| {
+        let log = project.join("calls");
+        fs::write(&log, "").unwrap();
+        success(sbpf(&project).env("PATH", &root).args(args));
+        let calls = fs::read_to_string(log).unwrap();
+        let mut calls: Vec<_> = calls.lines().map(str::to_owned).collect();
+        assert_eq!(calls.pop().as_deref(), Some("yarn test"), "{args:?}");
+        calls
+    };
+    let assert_both_local = |mut calls: Vec<String>| {
+        calls.sort_unstable();
+        assert_eq!(calls, ["alpha.so localhost", "beta.so localhost"]);
+    };
+
+    assert_both_local(run(&["e2e"]));
+    assert_eq!(
+        run(&["e2e", "alpha", "http://127.0.0.1:8899"]),
+        ["alpha.so http://127.0.0.1:8899", "beta.so localhost"]
+    );
+    for url in ["devnet", "http://127.0.0.1:9900"] {
+        let mut calls = run(&["e2e", "alpha", url]);
+        assert_eq!(calls.remove(0), format!("alpha.so {url}"));
+        assert_both_local(calls);
+    }
+    assert_both_local(run(&["test"]));
+
+    fs::remove_dir_all(root).unwrap();
+}

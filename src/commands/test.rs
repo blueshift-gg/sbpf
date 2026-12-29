@@ -8,6 +8,10 @@ use {
 };
 
 pub fn test(legacy: bool) -> Result<(), Error> {
+    test_with_deployed(legacy, &[])
+}
+
+pub(crate) fn test_with_deployed(legacy: bool, deployed_local: &[String]) -> Result<(), Error> {
     println!("🧪 Running tests");
 
     let project = Path::new(".");
@@ -34,9 +38,10 @@ pub fn test(legacy: bool) -> Result<(), Error> {
     match (has_cargo, has_package_json) {
         (true, _) => run_rust_tests(project, &deploy_dir)?,
         (false, true) => {
-            crate::commands::deploy::deploy(
+            crate::commands::deploy::deploy_excluding(
                 crate::commands::deploy::DeployArgs::default(),
                 legacy,
+                deployed_local,
             )?;
 
             let status = Command::new("yarn")
