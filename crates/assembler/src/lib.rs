@@ -1163,12 +1163,12 @@ message: .byte 0x41, 0x42, 0x0a, 0x23, 0x43, 0x44, 0x0a, 0x45
             )
         };
         let split = program(
-            ".byte 9\nnumbers:\n.byte 1, 2\n.short 3\n.ascii \"hi\"\n.quad entrypoint\nafter: \
-             .byte 7",
+            ".byte 9\nnumbers:\n.byte 1, 2\n.short 3\n.word 4\n.int 5\n.long 6\n.ascii \
+             \"hi\"\n.quad entrypoint\nafter: .byte 7",
         );
         let labelled = program(
-            "a: .byte 9\nnumbers: .byte 1, 2\nb: .short 3\nc: .ascii \"hi\"\nd: .quad \
-             entrypoint\nafter: .byte 7",
+            "a: .byte 9\nnumbers: .byte 1, 2\nb: .short 3\nc: .word 4\nd: .int 5\ne: .long 6\nf: \
+             .ascii \"hi\"\ng: .quad entrypoint\nafter: .byte 7",
         );
 
         for arch in [SbpfArch::V0, SbpfArch::V3] {
