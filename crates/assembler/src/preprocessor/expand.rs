@@ -360,6 +360,85 @@ fn directive_arg<'a>(trimmed: &'a str, name: &str) -> Option<&'a str> {
         .and_then(|r| r.starts_with(char::is_whitespace).then(|| r.trim()))
 }
 
+enum Guard {
+    If { expr: String, in_else: bool },
+    Irp(String),
+    Rept(String),
+}
+
+/// Track the source blocks enclosing a definition during the forward scan.
+#[derive(Default)]
+pub(super) struct MacroScope {
+    guards: Vec<Guard>,
+}
+
+impl MacroScope {
+    pub(super) fn observe(&mut self, trimmed: &str) {
+        // Only track directives outside macro bodies. Expansion still
+        // handles the instruction stream and diagnoses malformed blocks.
+        if let Some(expr) = directive_arg(trimmed, ".if") {
+            self.guards.push(Guard::If {
+                expr: expr.to_string(),
+                in_else: false,
+            });
+        } else if let Some(args) = directive_arg(trimmed, ".irp") {
+            self.guards.push(Guard::Irp(args.to_string()));
+        } else if let Some(count) = directive_arg(trimmed, ".rept") {
+            self.guards.push(Guard::Rept(count.to_string()));
+        } else if trimmed == ".else"
+            && let Some(Guard::If { in_else, .. }) = self.guards.last_mut()
+        {
+            *in_else = true;
+        } else if matches!(trimmed, ".endif" | ".endr") {
+            self.guards.pop();
+        }
+    }
+
+    pub(super) fn is_active(&self) -> bool {
+        guards_active(&self.guards, &HashMap::new())
+    }
+}
+
+/// A definition is global if at least one iteration reaches it. Evaluate only
+/// the enclosing directives, leaving the macro body for invocation time.
+fn guards_active(guards: &[Guard], bindings: &HashMap<String, String>) -> bool {
+    let Some((guard, rest)) = guards.split_first() else {
+        return true;
+    };
+    let resolve = |text: &str| {
+        if bindings.is_empty() {
+            text.to_string()
+        } else {
+            substitute(text, bindings, 0)
+        }
+    };
+    match guard {
+        Guard::If { expr, in_else } => {
+            eval_if_condition(&resolve(expr)) == Some(!in_else) && guards_active(rest, bindings)
+        }
+        Guard::Rept(count) => {
+            eval_rept_count(&resolve(count)).is_some_and(|n| n > 0) && guards_active(rest, bindings)
+        }
+        Guard::Irp(args) => irp_args(&resolve(args)).is_some_and(|(name, values)| {
+            // The outer iteration has already substituted its variable into
+            // the entire body, including conditions in nested loops.
+            if bindings.contains_key(name) {
+                return !values.is_empty() && guards_active(rest, bindings);
+            }
+            let mut bindings = bindings.clone();
+            values.into_iter().any(|value| {
+                bindings.insert(name.to_string(), value);
+                guards_active(rest, &bindings)
+            })
+        }),
+    }
+}
+
+fn irp_args(rest: &str) -> Option<(&str, Vec<String>)> {
+    let (name, values) = rest.split_once(',')?;
+    Some((name.trim(), split_args(values.trim())))
+}
+
 /// Expand `.rept`, `.irp`, and `.if`/`.else`/`.endif` blocks
 /// (these are processed after macro expansion).
 fn expand_repetitions(lines: Vec<SourceLine>) -> Result<Vec<SourceLine>, Vec<ExpandError>> {
@@ -399,10 +478,7 @@ fn expand_repetitions(lines: Vec<SourceLine>) -> Result<Vec<SourceLine>, Vec<Exp
             // Parse: .irp var, val1, val2, val3
             let (body, end_idx) = find_endr_block(&lines, i + 1, &lines[i].origin)?;
 
-            if let Some((var_name, values_str)) = rest.split_once(',') {
-                let var_name = var_name.trim();
-                let values = split_args(values_str.trim());
-
+            if let Some((var_name, values)) = irp_args(rest) {
                 for value in &values {
                     let mut bindings = HashMap::new();
                     bindings.insert(var_name.to_string(), value.clone());
@@ -1163,6 +1239,83 @@ mod tests {
         let (result, expected) = expand_and_parse(src_code, expected_program);
 
         assert_eq!(result, expected);
+    }
+
+    #[test]
+    fn test_inactive_macro_does_not_shadow_instruction() {
+        let src = r"
+            .if 0
+                .macro add64 dst, value
+                    mov64 \dst, 99
+                .endm
+            .endif
+            mov64 r0, 0
+            add64 r0, 1
+            exit
+        ";
+
+        let (result, expected) = expand_and_parse(src, "mov64 r0, 0\nadd64 r0, 1\nexit");
+        assert_eq!(result, expected);
+    }
+
+    #[test]
+    fn test_forward_call_uses_only_active_macro_definition() {
+        let src = r"
+            SET r0
+            .if 2 - 2
+                .if 1
+                    .macro SET dst
+                        mov64 \dst, 99
+                    .endm
+                .endif
+            .else
+                .macro SET dst
+                    mov64 \dst, 1
+                .endm
+            .endif
+        ";
+
+        let (result, expected) = expand_and_parse(src, "mov64 r0, 1");
+        assert_eq!(result, expected);
+    }
+
+    #[test]
+    fn test_inactive_else_skips_macro_definition() {
+        let src = "
+            .if 1
+                .macro SET
+                    mov64 r0, 1
+                .endm
+            .else
+                .macro SET
+                    mov64 r0, 99
+                .endm
+            .endif
+            SET
+        ";
+
+        let (result, expected) = expand_and_parse(src, "mov64 r0, 1");
+        assert_eq!(result, expected);
+    }
+
+    #[test]
+    fn test_macro_definition_guarded_by_irp_variable() {
+        let body = r"
+            .if \flag
+                .macro add64 dst, value
+                    mov64 \dst, 99
+                .endm
+            .endif
+        ";
+        for (prefix, suffix, expected) in [
+            (".irp flag, 0", ".endr", "add64 r0, 1"),
+            (".irp flag, 1, 0, 1", ".endr", "mov64 r0, 99"),
+            (".irp flag, 0\n.irp flag, 1", ".endr\n.endr", "add64 r0, 1"),
+        ] {
+            let src = format!("{prefix}\n{body}\n{suffix}\nadd64 r0, 1");
+            let (result, expected) = expand_and_parse(&src, expected);
+            assert_eq!(result, expected, "{src}");
+        }
     }
 
     #[test]
