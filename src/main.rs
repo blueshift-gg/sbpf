@@ -6,10 +6,10 @@ use {
         build::{BuildArgs, build},
         clean::clean,
         debug::{DebugArgs, debug},
-        deploy::{DeployArgs, deploy},
+        deploy::{DeployArgs, deploy, deploy_excluding, is_local_url},
         disassemble::{DisassembleArgs, disassemble},
         init::{InitArgs, init},
-        test::test,
+        test::{test, test_with_deployed},
     },
 };
 
@@ -53,9 +53,10 @@ fn main() -> Result<(), Error> {
         Commands::Deploy(args) => deploy(args, legacy),
         Commands::Test => test(legacy),
         Commands::E2E(args) => {
+            let local = is_local_url(args.url.as_deref());
             build(BuildArgs::default(), legacy)?;
-            deploy(args, legacy)?;
-            test(legacy)
+            let deployed = deploy_excluding(args, legacy, &[])?;
+            test_with_deployed(legacy, if local { &deployed } else { &[] })
         }
         Commands::Clean => clean(legacy),
         Commands::Debug(args) => debug(args),
