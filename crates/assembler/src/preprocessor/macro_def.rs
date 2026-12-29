@@ -1,5 +1,5 @@
 use {
-    super::{SourceLine, source_map::SourceOrigin},
+    super::{SourceLine, expand::MacroScope, source_map::SourceOrigin},
     crate::errors::CompileError,
 };
 
@@ -44,7 +44,9 @@ pub(crate) fn scan_macro_definitions(lines: Vec<SourceLine>) -> MacroScanResult 
     // Track the origin of the .macro directive line for error reporting
     let mut macro_start_origin: Option<SourceOrigin> = None;
 
-    for line in lines {
+    let mut scope = MacroScope::default();
+    let mut lines = lines.into_iter();
+    while let Some(line) = lines.next() {
         let trimmed = line.text.trim();
 
         if let Some(ref mut macro_state) = current_macro {
@@ -78,6 +80,12 @@ pub(crate) fn scan_macro_definitions(lines: Vec<SourceLine>) -> MacroScanResult 
                 macro_state.3.push(line);
             }
         } else if let Some((name, params)) = parse_macro_directive(trimmed) {
+            if !scope.is_active() {
+                // Skip the whole definition, including any directives in its body.
+                lines.by_ref().find(|line| line.text.trim() == ".endm");
+                continue;
+            }
+
             // Validate parameters
             let mut has_errors = false;
             let mut seen_vararg = false;
@@ -115,6 +123,7 @@ pub(crate) fn scan_macro_definitions(lines: Vec<SourceLine>) -> MacroScanResult 
                 current_macro = Some((name, params, line.origin.clone(), Vec::new()));
             }
         } else {
+            scope.observe(trimmed);
             remaining.push(line);
         }
     }
