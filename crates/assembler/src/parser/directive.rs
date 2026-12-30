@@ -101,29 +101,36 @@ pub fn process_directive_inner(pair: Pair<Rule>, ctx: &mut ParseContext) {
             | Rule::directive_word
             | Rule::directive_int
             | Rule::directive_long
-            | Rule::directive_quad => {
-                if ctx.rodata_phase
-                    && let Some((label_name, label_span)) = ctx.pending_rodata_label.take()
-                {
-                    match process_rodata_directive(
-                        label_name,
-                        label_span,
-                        pair_clone,
-                        ctx.ast,
-                        ctx.rodata_offset,
-                    ) {
-                        Ok(rodata) => {
-                            let size = rodata.get_size();
-                            ctx.ast.rodata_nodes.push(ASTNode::ROData {
-                                rodata,
-                                offset: ctx.rodata_offset,
-                            });
-                            ctx.rodata_offset += size;
-                        }
-                        Err(e) => ctx.errors.push(e),
+            | Rule::directive_quad
+                if ctx.rodata_phase =>
+            {
+                // Source labels cannot contain `.`, so the generated name is never taken.
+                let (label_name, label_span) =
+                    ctx.pending_rodata_label.take().unwrap_or_else(|| {
+                        let span = inner.as_span();
+                        (
+                            format!(".rodata.__{}", ctx.rodata_offset),
+                            span.start()..span.end(),
+                        )
+                    });
+                match process_rodata_directive(
+                    label_name,
+                    label_span,
+                    pair_clone,
+                    ctx.ast,
+                    ctx.rodata_offset,
+                ) {
+                    Ok(rodata) => {
+                        let size = rodata.get_size();
+                        ctx.ast.rodata_nodes.push(ASTNode::ROData {
+                            rodata,
+                            offset: ctx.rodata_offset,
+                        });
+                        ctx.rodata_offset += size;
                     }
-                    return;
+                    Err(e) => ctx.errors.push(e),
                 }
+                return;
             }
             _ => {}
         }

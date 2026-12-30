@@ -316,7 +316,10 @@ fn collect_line_and_label_entries(
     }
 
     for node in parse_result.data_section.get_nodes() {
-        if let ASTNode::ROData { rodata, offset } = node {
+        if let ASTNode::ROData { rodata, offset } = node
+            // Generated names are not labels from the source.
+            && !rodata.name.starts_with(".rodata.__")
+        {
             let line_index = files.line_index(file_id, rodata.span.start as u32);
             let line_number = (line_index.to_usize() + 1) as u32;
             label_entries.push((rodata.name.clone(), *offset, line_number));
@@ -1152,6 +1155,58 @@ message: .byte 0x41, 0x42, 0x0a, 0x23, 0x43, 0x44, 0x0a, 0x45
             "Multi-line rodata failed: {:?}",
             result.err()
         );
+    }
+
+    #[test]
+    fn test_assemble_unlabelled_rodata_lines() {
+        let program = |rodata: &str| {
+            format!(
+                ".globl entrypoint\nentrypoint:\n    lddw r1, numbers\n    lddw r2, after\n    \
+                 mov64 r3, after - numbers\n    exit\n.rodata\n{rodata}\n"
+            )
+        };
+        let split = program(
+            ".byte 9\nnumbers:\n.byte 1, 2\n.short 3\n.word 4\n.int 5\n.long 6\n.ascii \
+             \"hi\"\n.quad entrypoint\nafter: .byte 7",
+        );
+        let labelled = program(
+            "a: .byte 9\nnumbers: .byte 1, 2\nb: .short 3\nc: .word 4\nd: .int 5\ne: .long 6\nf: \
+             .ascii \"hi\"\ng: .quad entrypoint\nafter: .byte 7",
+        );
+
+        for arch in [SbpfArch::V0, SbpfArch::V3] {
+            let assembler = Assembler::new(AssemblerOption::default().with_arch(arch));
+            assert_eq!(
+                assembler.assemble(&split).unwrap(),
+                assembler.assemble(&labelled).unwrap()
+            );
+        }
+
+        let out_of_range = program("numbers: .byte 1\n.byte 256\nafter: .byte 7");
+        assert!(assemble(&out_of_range).is_err());
+    }
+
+    #[test]
+    fn test_assemble_split_rodata_matches_single_line() {
+        let text = ".globl entrypoint\nentrypoint:\n    lddw r1, prices\n    exit\n.rodata\n";
+        let split =
+            format!("{text}prices:\n    .long 10\n    .long 20\n    .long 30\n    .long 40\n");
+        let single = format!("{text}prices: .long 10, 20, 30, 40\n");
+
+        for arch in [SbpfArch::V0, SbpfArch::V3] {
+            let options = AssemblerOption::default().with_arch(arch);
+            let debug_options = options.clone().with_debug_mode(DebugMode {
+                filename: "prices.s".to_string(),
+                directory: "/test".to_string(),
+            });
+            for options in [options, debug_options] {
+                let assembler = Assembler::new(options);
+                assert_eq!(
+                    assembler.assemble(&split).unwrap(),
+                    assembler.assemble(&single).unwrap()
+                );
+            }
+        }
     }
 
     #[test]
