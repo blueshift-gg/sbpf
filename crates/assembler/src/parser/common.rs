@@ -280,7 +280,7 @@ pub fn parse_jump_target(
             }
             Rule::number | Rule::signed_number => {
                 let num = parse_number(inner)?;
-                return Ok(Either::Right(num.to_i16()));
+                return offset_to_i16(num.to_i64().into(), span_range).map(Either::Right);
             }
             _ => {}
         }
@@ -293,14 +293,24 @@ pub fn parse_jump_target(
     })
 }
 
+/// Rejects an offset the 16-bit `off` field would truncate.
+fn offset_to_i16(value: i128, span: std::ops::Range<usize>) -> Result<i16, CompileError> {
+    i16::try_from(value).map_err(|_| CompileError::BytecodeError {
+        error: format!("offset {value} is outside {}..={}", i16::MIN, i16::MAX),
+        span,
+        custom_label: Some("Out of range offset".to_string()),
+    })
+}
+
 pub fn parse_memory_ref(
     pair: Pair<Rule>,
     const_map: &HashMap<String, Number>,
 ) -> Result<(Register, Either<String, i16>), CompileError> {
+    let span = pair.as_span();
     let mut reg = None;
-    let mut accumulated_offset: i16 = 0;
+    let mut accumulated_offset: i128 = 0;
     let mut unresolved_symbol: Option<String> = None;
-    let mut sign: i16 = 1;
+    let mut sign: i128 = 1;
 
     for inner in pair.into_inner() {
         match inner.as_rule() {
@@ -315,14 +325,12 @@ pub fn parse_memory_ref(
                     match offset_inner.as_rule() {
                         Rule::number => {
                             let num = parse_number(offset_inner)?;
-                            accumulated_offset =
-                                accumulated_offset.wrapping_add(sign.wrapping_mul(num.to_i16()));
+                            accumulated_offset += sign * i128::from(num.to_i64());
                         }
                         Rule::symbol => {
                             let name = offset_inner.as_str().to_string();
                             if let Some(value) = const_map.get(&name) {
-                                accumulated_offset = accumulated_offset
-                                    .wrapping_add(sign.wrapping_mul(value.to_i16()));
+                                accumulated_offset += sign * i128::from(value.to_i64());
                             } else if unresolved_symbol.is_none() {
                                 unresolved_symbol = Some(name);
                             }
@@ -338,7 +346,7 @@ pub fn parse_memory_ref(
     let offset = if let Some(sym) = unresolved_symbol {
         Either::Left(sym)
     } else {
-        Either::Right(accumulated_offset)
+        Either::Right(offset_to_i16(accumulated_offset, span.start()..span.end())?)
     };
 
     Ok((reg.unwrap_or(Register { n: 0 }), offset))

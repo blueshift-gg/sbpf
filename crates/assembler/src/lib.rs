@@ -772,6 +772,58 @@ message: .byte 0x41, 0x42, 0x0a, 0x23, 0x43, 0x44, 0x0a, 0x45
     }
 
     #[test]
+    fn test_assemble_offset_out_of_range_errors() {
+        // `off` holds 16 bits and wider values used to wrap, so
+        // `ldxdw r2, [r1+40000]` read from `[r1-25536]`.
+        for (instruction, offset) in [
+            ("ldxdw r2, [r1+40000]", "[r1+40000]"),
+            ("ldxdw r2, [r1+0x10000]", "[r1+0x10000]"),
+            ("ldxdw r2, [r1-0x8001]", "[r1-0x8001]"),
+            ("ldxdw r2, [r1+BIG]", "[r1+BIG]"),
+            ("ldxdw r2, [r1+0x7fff+1]", "[r1+0x7fff+1]"),
+            ("stxdw [r1+0x8000], r2", "[r1+0x8000]"),
+            ("stdw [r1+0x8000], 1", "[r1+0x8000]"),
+            ("r2 = *(u64 *)(r1 + 40000)", "(r1 + 40000)"),
+            ("ja +65537", "+65537"),
+            ("jeq r1, 0, -32769", "-32769"),
+            ("if r1 == 0 goto +40000", "+40000"),
+        ] {
+            let source = format!(
+                ".equ BIG, 40000\n.globl entrypoint\nentrypoint:\n    {instruction}\n    exit\n"
+            );
+            let offset_start = source.find(offset).unwrap();
+            let errors = assemble(&source).unwrap_err();
+
+            assert_eq!(errors.len(), 1, "unexpected errors for `{instruction}`");
+            match &errors[0] {
+                CompileError::BytecodeError {
+                    span, custom_label, ..
+                } => {
+                    assert_eq!(custom_label.as_deref(), Some("Out of range offset"));
+                    assert_eq!(
+                        span,
+                        &(offset_start..offset_start + offset.len()),
+                        "unexpected span for `{instruction}`"
+                    );
+                }
+                error => panic!("unexpected error for `{instruction}`: {error:?}"),
+            }
+        }
+
+        // Only the final offset has to fit.
+        for instruction in [
+            "ldxdw r2, [r1+0x7fff]",
+            "ldxdw r2, [r1-0x8000]",
+            "ldxdw r2, [r1+BIG-0x4000]",
+        ] {
+            let source = format!(
+                ".equ BIG, 40000\n.globl entrypoint\nentrypoint:\n    {instruction}\n    exit\n"
+            );
+            assert!(assemble(&source).is_ok(), "`{instruction}` should assemble");
+        }
+    }
+
+    #[test]
     fn test_assemble_immediate_out_of_range_errors() {
         // `imm` holds 32 bits and wider values used to lose their high half, so
         // `mov64 r1, 0x100000001` assembled as `mov64 r1, 0x1`. Values above
