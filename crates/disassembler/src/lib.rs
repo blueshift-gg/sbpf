@@ -1,3 +1,4 @@
+mod assembly;
 pub mod elf_header;
 pub mod errors;
 pub mod program;

@@ -2036,7 +2036,6 @@ dependencies = [
  "clap",
  "codespan-reporting",
  "ed25519-dalek",
- "either",
  "hex-literal",
  "rand 0.10.2",
  "sbpf-assembler",
