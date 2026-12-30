@@ -316,7 +316,10 @@ fn collect_line_and_label_entries(
     }
 
     for node in parse_result.data_section.get_nodes() {
-        if let ASTNode::ROData { rodata, offset } = node {
+        if let ASTNode::ROData { rodata, offset } = node
+            // Generated names are not labels from the source.
+            && !rodata.name.starts_with(".rodata.__")
+        {
             let line_index = files.line_index(file_id, rodata.span.start as u32);
             let line_number = (line_index.to_usize() + 1) as u32;
             label_entries.push((rodata.name.clone(), *offset, line_number));
@@ -1181,6 +1184,29 @@ message: .byte 0x41, 0x42, 0x0a, 0x23, 0x43, 0x44, 0x0a, 0x45
 
         let out_of_range = program("numbers: .byte 1\n.byte 256\nafter: .byte 7");
         assert!(assemble(&out_of_range).is_err());
+    }
+
+    #[test]
+    fn test_assemble_split_rodata_matches_single_line() {
+        let text = ".globl entrypoint\nentrypoint:\n    lddw r1, prices\n    exit\n.rodata\n";
+        let split =
+            format!("{text}prices:\n    .long 10\n    .long 20\n    .long 30\n    .long 40\n");
+        let single = format!("{text}prices: .long 10, 20, 30, 40\n");
+
+        for arch in [SbpfArch::V0, SbpfArch::V3] {
+            let options = AssemblerOption::default().with_arch(arch);
+            let debug_options = options.clone().with_debug_mode(DebugMode {
+                filename: "prices.s".to_string(),
+                directory: "/test".to_string(),
+            });
+            for options in [options, debug_options] {
+                let assembler = Assembler::new(options);
+                assert_eq!(
+                    assembler.assemble(&split).unwrap(),
+                    assembler.assemble(&single).unwrap()
+                );
+            }
+        }
     }
 
     #[test]
