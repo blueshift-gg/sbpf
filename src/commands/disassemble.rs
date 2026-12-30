@@ -1,14 +1,9 @@
 use {
     anyhow::{Error, Result},
     clap::Args,
-    either::Either,
-    sbpf_common::{inst_param::Number, instruction::AsmFormat, opcode::Opcode},
-    sbpf_disassembler::{
-        errors::DisassemblerError,
-        program::{Disassembly, Program},
-    },
+    sbpf_common::instruction::AsmFormat,
+    sbpf_disassembler::{errors::DisassemblerError, program::Program},
     std::{
-        collections::{HashMap, HashSet},
         fs::{self, File},
         io::Read,
         path::PathBuf,
@@ -63,19 +58,7 @@ pub fn disassemble(args: DisassembleArgs) -> Result<(), Error> {
         return Ok(());
     }
 
-    let entrypoint_offset = program.get_entrypoint_offset();
-    // Keep the raw .text bytes to show the words that fail to decode.
-    let text = program
-        .section_header_entries
-        .iter()
-        .find(|e| e.label.eq(".text\0"))
-        .map(|e| e.data.clone())
-        .unwrap_or_default();
-    let disassembled = match if args.raw {
-        program.to_ixs_raw()
-    } else {
-        program.to_ixs()
-    } {
+    let disassembled = match program.to_asm(format, args.raw) {
         Ok(disassembled) => disassembled,
         Err(errors) => {
             report(&errors);
@@ -84,6 +67,7 @@ pub fn disassemble(args: DisassembleArgs) -> Result<(), Error> {
     };
 
     report(&disassembled.errors);
+    let asm = disassembled.value;
 
     if args.emit {
         let file_name = args
@@ -91,14 +75,6 @@ pub fn disassemble(args: DisassembleArgs) -> Result<(), Error> {
             .file_stem()
             .and_then(|name| name.to_str())
             .expect("we should have a file");
-
-        let asm = render_asm(
-            disassembled.value,
-            entrypoint_offset,
-            &text,
-            format,
-            args.raw,
-        )?;
 
         let mut content = String::new();
         content.push_str(&format!(
@@ -110,214 +86,10 @@ pub fn disassemble(args: DisassembleArgs) -> Result<(), Error> {
 
         fs::write(format!("{file_name}.s"), content)?;
     } else {
-        print!(
-            "{}",
-            render_asm(
-                disassembled.value,
-                entrypoint_offset,
-                &text,
-                format,
-                args.raw,
-            )?
-        );
+        print!("{asm}");
     }
 
     Ok(())
-}
-
-fn render_asm(
-    disassembly: Disassembly,
-    entrypoint_offset: Option<u64>,
-    text: &[u8],
-    format: AsmFormat,
-    raw: bool,
-) -> Result<String, Error> {
-    let mut output = String::new();
-
-    let print_error = |output: &mut String, indent: &str, e: &DisassemblerError| {
-        if let DisassemblerError::BytecodeError { error, span } = e
-            && let Some(opcode) = text.get(span.start / 8 * 8)
-        {
-            output.push_str(&format!(
-                "{indent}// 0x{opcode:02x} is skipped due to error: {error}\n"
-            ));
-        } else {
-            output.push_str(&format!("{indent}// skipped due to error: {e}\n"));
-        }
-    };
-
-    if raw {
-        for ix in &disassembly.instructions {
-            match ix {
-                Either::Left(ix) => output.push_str(&format!("{}\n", ix.to_asm(format)?)),
-                Either::Right(e) => print_error(&mut output, "", e),
-            }
-        }
-    } else {
-        let mut ixs = disassembly.instructions;
-        let rodata = disassembly.rodata;
-
-        // Build position map
-        let positions: Vec<u64> = ixs
-            .iter()
-            .scan(0u64, |pos, ix| {
-                let current = *pos;
-                *pos += match ix {
-                    Either::Left(ix) => ix.get_size(),
-                    Either::Right(_) => 8,
-                };
-                Some(current)
-            })
-            .collect();
-
-        // Collect all target positions
-        let mut jmp_targets: HashSet<u64> = HashSet::new();
-        let mut fn_targets: HashSet<u64> = HashSet::new();
-        for (idx, ix) in ixs.iter().enumerate() {
-            let Either::Left(ix) = ix else { continue };
-            if ix.is_jump()
-                && let Some(Either::Right(off)) = &ix.off
-            {
-                let target_idx = (idx as i64 + 1 + *off as i64) as usize;
-                if let Some(&target_pos) = positions.get(target_idx) {
-                    jmp_targets.insert(target_pos);
-                }
-            }
-
-            if ix.opcode == Opcode::Call
-                && let Some(Either::Right(Number::Int(imm))) = &ix.imm
-            {
-                let target_idx = (idx as i64 + 1 + *imm) as usize;
-                if let Some(&target_pos) = positions.get(target_idx) {
-                    fn_targets.insert(target_pos);
-                }
-            }
-
-            if disassembly.code_refs.contains(&idx)
-                && let Some(Either::Right(Number::Int(target_idx))) = &ix.imm
-                && let Some(&target_pos) = positions.get(*target_idx as usize)
-            {
-                fn_targets.insert(target_pos);
-            }
-        }
-
-        // Collect all rodata relocation labels.
-        let mut rodata_relocation_labels = HashMap::new();
-        if let Some(rodata) = &rodata {
-            for &offset in &rodata.data_relocations {
-                let target =
-                    u64::from_le_bytes(rodata.data[offset..offset + 8].try_into().unwrap()) >> 32;
-                if let Some(label) = rodata.get_label(target) {
-                    rodata_relocation_labels.insert(offset, label.to_string());
-                }
-            }
-            for &(offset, target_idx) in &rodata.text_relocations {
-                if let Some(&target_pos) = positions.get(target_idx) {
-                    fn_targets.insert(target_pos);
-                    let label = if entrypoint_offset == Some(target_pos) {
-                        "entrypoint".to_string()
-                    } else {
-                        format!("fn_{:04x}", target_pos)
-                    };
-                    rodata_relocation_labels.insert(offset, label);
-                }
-            }
-        }
-
-        // Output .globl entrypoint directive at the top
-        output.push_str(".globl entrypoint\n");
-
-        let mut in_labeled_block = false;
-        for (idx, ix) in ixs.iter_mut().enumerate() {
-            let pos = positions[idx];
-            let is_fn_target = fn_targets.contains(&pos);
-            let is_jmp_target = jmp_targets.contains(&pos);
-            let is_entrypoint = entrypoint_offset == Some(pos);
-
-            // Output labels if this position is a target or entrypoint
-            if is_fn_target || is_jmp_target || is_entrypoint {
-                output.push('\n');
-                if is_entrypoint {
-                    output.push_str("entrypoint:\n");
-                }
-                if is_fn_target && !is_entrypoint {
-                    output.push_str(&format!("fn_{:04x}:\n", pos));
-                }
-                if is_jmp_target {
-                    output.push_str(&format!("jmp_{:04x}:\n", pos));
-                }
-                in_labeled_block = true;
-            }
-
-            // Indent instructions under labels
-            let indent = if in_labeled_block { "  " } else { "" };
-
-            let ix = match ix {
-                Either::Left(ix) => ix,
-                Either::Right(e) => {
-                    print_error(&mut output, indent, e);
-                    continue;
-                }
-            };
-
-            // Replace numeric values with labels for display.
-            if ix.is_jump()
-                && let Some(Either::Right(off)) = &ix.off
-            {
-                let target_idx = (idx as i64 + 1 + *off as i64) as usize;
-                if let Some(&target_pos) = positions.get(target_idx) {
-                    ix.off = Some(Either::Left(format!("jmp_{:04x}", target_pos)));
-                }
-            }
-
-            if ix.opcode == Opcode::Call
-                && let Some(Either::Right(Number::Int(imm))) = &ix.imm
-            {
-                let target_idx = (idx as i64 + 1 + *imm) as usize;
-                if let Some(&target_pos) = positions.get(target_idx) {
-                    let label = if entrypoint_offset == Some(target_pos) {
-                        "entrypoint".to_string()
-                    } else {
-                        format!("fn_{:04x}", target_pos)
-                    };
-                    ix.imm = Some(Either::Left(label));
-                }
-            }
-
-            if ix.opcode == Opcode::Lddw
-                && let Some(Either::Right(Number::Int(imm))) = &ix.imm
-            {
-                // A .text address was turned into an instruction index, so
-                // print the function label rather than the index.
-                if disassembly.code_refs.contains(&idx) {
-                    if let Some(&target_pos) = positions.get(*imm as usize) {
-                        let label = if entrypoint_offset == Some(target_pos) {
-                            "entrypoint".to_string()
-                        } else {
-                            format!("fn_{:04x}", target_pos)
-                        };
-                        ix.imm = Some(Either::Left(label));
-                    }
-                } else if let Some(rodata) = &rodata
-                    && let Some(label) = rodata.get_label(*imm as u64)
-                {
-                    ix.imm = Some(Either::Left(label.to_string()));
-                }
-            }
-
-            output.push_str(&format!("{}{}\n", indent, ix.to_asm(format)?));
-        }
-
-        // Output rodata section if present
-        if let Some(rodata) = rodata
-            && rodata.has_items()
-        {
-            output.push('\n');
-            output.push_str(&rodata.to_asm(&rodata_relocation_labels));
-        }
-    }
-
-    Ok(output)
 }
 
 fn report(errors: &[DisassemblerError]) {
@@ -330,22 +102,8 @@ fn report(errors: &[DisassemblerError]) {
 mod tests {
     use {super::*, hex_literal::hex};
 
-    /// Chain to_ixs + render_asm
     fn disassemble_program(program: Program, format: AsmFormat, raw: bool) -> String {
-        let entrypoint_offset = program.get_entrypoint_offset();
-        let text = program
-            .section_header_entries
-            .iter()
-            .find(|e| e.label.eq(".text\0"))
-            .map(|e| e.data.clone())
-            .unwrap_or_default();
-        let disassembled = if raw {
-            program.to_ixs_raw()
-        } else {
-            program.to_ixs()
-        }
-        .unwrap();
-        render_asm(disassembled.value, entrypoint_offset, &text, format, raw).unwrap()
+        program.to_asm(format, raw).unwrap().value
     }
 
     #[test]
@@ -368,9 +126,9 @@ mod tests {
         elf_bytes[0x88] = 0xff;
 
         let program = Program::from_bytes(&elf_bytes).unwrap();
-
+        let assembly = program.to_asm(AsmFormat::Default, false).unwrap();
         assert_eq!(
-            disassemble_program(program, AsmFormat::Default, false),
+            assembly.value,
             r#".globl entrypoint
 
 entrypoint:
@@ -379,6 +137,7 @@ entrypoint:
   exit
 "#
         );
+        assert_eq!(assembly.into_strict().unwrap_err().len(), 1);
     }
 
     #[test]

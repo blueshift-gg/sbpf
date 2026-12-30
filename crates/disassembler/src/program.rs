@@ -1,5 +1,6 @@
 use {
     crate::{
+        assembly::render_asm,
         elf_header::{E_MACHINE, E_MACHINE_SBPF, ELFHeader},
         errors::DisassemblerError,
         program_header::ProgramHeader,
@@ -11,7 +12,10 @@ use {
     either::Either,
     object::{Endianness, read::elf::ElfFile64},
     sbpf_common::{
-        errors::SBPFError, inst_param::Number, instruction::Instruction, opcode::Opcode,
+        errors::SBPFError,
+        inst_param::Number,
+        instruction::{AsmFormat, Instruction},
+        opcode::Opcode,
     },
     serde::{Deserialize, Serialize},
     std::collections::{BTreeSet, HashMap},
@@ -180,14 +184,38 @@ impl Program {
     }
 
     pub fn to_ixs(self) -> DisassembleResult {
-        self.into_ixs_inner(true)
+        self.decode_ixs(true)
     }
 
     pub fn to_ixs_raw(self) -> DisassembleResult {
-        self.into_ixs_inner(false)
+        self.decode_ixs(false)
     }
 
-    fn into_ixs_inner(self, resolve_offsets: bool) -> DisassembleResult {
+    /// Render assembly with labels and read-only data, or just instructions in raw mode.
+    /// Use [`Parsed::into_strict`] to reject output containing skipped instructions.
+    pub fn to_asm(
+        &self,
+        format: AsmFormat,
+        raw: bool,
+    ) -> Result<Parsed<String>, Vec<DisassemblerError>> {
+        let Parsed { value, mut errors } = self.decode_ixs(!raw)?;
+        // Keep the original opcodes available for diagnostics on skipped instructions.
+        let text = self
+            .section_header_entries
+            .iter()
+            .find(|e| e.label == ".text\0")
+            .map(|e| e.data.as_slice())
+            .unwrap_or_default();
+        match render_asm(value, self.get_entrypoint_offset(), text, format, raw) {
+            Ok(value) => Ok(Parsed { value, errors }),
+            Err(error) => {
+                errors.push(error);
+                Err(errors)
+            }
+        }
+    }
+
+    fn decode_ixs(&self, resolve_offsets: bool) -> DisassembleResult {
         // Find and populate instructions for the .text section
         let text_section = self
             .section_header_entries
