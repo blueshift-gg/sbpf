@@ -32,6 +32,7 @@ pub(crate) fn canonicalize_control_flow_targets(
         .iter()
         .filter_map(|node| match node {
             ASTNode::ROData { rodata, .. } => Some(rodata.name.clone()),
+            ASTNode::Label { label, .. } => Some(label.name.clone()),
             _ => None,
         })
         .collect();

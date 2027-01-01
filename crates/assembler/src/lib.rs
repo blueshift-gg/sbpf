@@ -316,11 +316,14 @@ fn collect_line_and_label_entries(
     }
 
     for node in parse_result.data_section.get_nodes() {
-        if let ASTNode::ROData { rodata, offset } = node {
-            let line_index = files.line_index(file_id, rodata.span.start as u32);
-            let line_number = (line_index.to_usize() + 1) as u32;
-            label_entries.push((rodata.name.clone(), *offset, line_number));
-        }
+        let (name, span, offset) = match node {
+            ASTNode::ROData { rodata, offset } => (&rodata.name, &rodata.span, offset),
+            ASTNode::Label { label, offset } => (&label.name, &label.span, offset),
+            _ => continue,
+        };
+        let line_index = files.line_index(file_id, span.start as u32);
+        let line_number = (line_index.to_usize() + 1) as u32;
+        label_entries.push((name.clone(), *offset, line_number));
     }
 
     (line_entries, label_entries)
@@ -552,6 +555,20 @@ mod tests {
         };
         // The optimizer names the jump target at offset 16 `temp_16`.
         assert_eq!(build("temp_16"), build("other"));
+
+        // A bare rodata label occupies the name just the same.
+        let build_bare = |rodata_name: &str| {
+            let source = format!(
+                ".globl entrypoint\nentrypoint:\n    ja +1\n    mov64 r0, 1\n    mov64 r0, 2\n    \
+                 exit\n.rodata\n{rodata_name}:\n"
+            );
+            let options = AssemblerOption {
+                optimization: OptimizationConfig::enabled(),
+                ..Default::default()
+            };
+            Assembler::new(options).assemble(&source).unwrap()
+        };
+        assert_eq!(build_bare("temp_16"), build_bare("other"));
     }
 
     #[test]
@@ -1051,6 +1068,82 @@ message: .byte 0x41, 0x42, 0x0a, 0x23, 0x43, 0x44, 0x0a, 0x45
             ] {
                 let result = assembler.assemble(&program(instructions)).unwrap();
                 assert_eq!(result, expected, "{arch:?}: {instructions}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_assemble_bare_rodata_end_label() {
+        // A bare label at the end of `.rodata` has no data line to attach
+        // to, but `lddw` must still resolve it, not just `msg_end - msg`.
+        let program = |rodata: &str| {
+            format!(
+                ".globl entrypoint\nentrypoint:\n    lddw r1, msg\n    lddw r2, msg_end\n    \
+                 mov64 r3, msg_end - msg\n    exit\n.rodata\n{rodata}\n"
+            )
+        };
+        let bare = program("msg: .ascii \"hello\"\nmsg_end:");
+        // Zero-size data at the same offset, so the bytes must match.
+        let labelled = program("msg: .ascii \"hello\"\nmsg_end: .ascii \"\"");
+
+        for arch in [SbpfArch::V0, SbpfArch::V3] {
+            let options = AssemblerOption::default().with_arch(arch);
+            let debug_options = options.clone().with_debug_mode(DebugMode {
+                filename: "msg.s".to_string(),
+                directory: "/test".to_string(),
+            });
+            let optimized_options = AssemblerOption {
+                arch,
+                optimization: OptimizationConfig::enabled(),
+                ..Default::default()
+            };
+            for options in [options, debug_options, optimized_options] {
+                let assembler = Assembler::new(options);
+                assert_eq!(
+                    assembler.assemble(&bare).unwrap(),
+                    assembler.assemble(&labelled).unwrap(),
+                    "{arch:?}"
+                );
+            }
+        }
+
+        // A rodata relocation can target the bare label too.
+        let relocation = ".globl entrypoint\nentrypoint:\n    exit\n.rodata\nptr: .quad \
+                          msg_end\nmsg: .ascii \"hello\"\nmsg_end:\n";
+        for arch in [SbpfArch::V0, SbpfArch::V3] {
+            let assembler = Assembler::new(AssemblerOption::default().with_arch(arch));
+            assert!(assembler.assemble(relocation).is_ok(), "{arch:?}");
+        }
+
+        // Consecutive bare labels alias the data that follows them.
+        let aliased = ".globl entrypoint\nentrypoint:\n    lddw r1, alias\n    lddw r2, msg_end\n    \
+                       exit\n.rodata\nalias:\nmsg:\n    .ascii \"hello\"\nmsg_end:\n";
+        let direct = aliased.replace("lddw r1, alias", "lddw r1, msg");
+        assert_eq!(assemble(aliased).unwrap(), assemble(&direct).unwrap());
+    }
+
+    #[test]
+    fn test_assemble_bare_rodata_end_label_before_other_data() {
+        // The bare `msg_end:` must keep its own offset. It must not attach
+        // to the unlabelled `.byte 0x42` after `other:`, which would
+        // resolve it one byte late.
+        let text = ".globl entrypoint\nentrypoint:\n    lddw r1, msg\n    lddw r2, msg_end\n    \
+                    mov64 r3, msg_end - msg\n    exit\n.rodata\n";
+        let bare = format!("{text}msg: .ascii \"hi\"\nmsg_end:\nother: .byte 0x41\n.byte 0x42\n");
+        let labelled = format!("{text}msg: .ascii \"hi\"\nmsg_end: .byte 0x41\n");
+        // A section switch in between must not revive the pending label.
+        let switched = format!(
+            "{text}msg: .ascii \"hi\"\nmsg_end:\n.text\n.rodata\nother: .byte 0x41\n.byte 0x42\n"
+        );
+
+        for arch in [SbpfArch::V0, SbpfArch::V3] {
+            let assembler = Assembler::new(AssemblerOption::default().with_arch(arch));
+            for source in [&bare, &switched] {
+                assert_eq!(
+                    assembler.assemble(source).unwrap(),
+                    assembler.assemble(&labelled).unwrap(),
+                    "{arch:?}: {source}"
+                );
             }
         }
     }
