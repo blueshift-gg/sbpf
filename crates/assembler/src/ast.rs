@@ -268,7 +268,12 @@ fn record_instruction_origins(ast: &mut AST) {
 /// entry to an address that keeps the alignment it was laid out with.
 /// Returns the number of bytes inserted.
 fn align_v0_rodata(ast: &mut AST, program_is_static: bool) -> u64 {
-    if ast.rodata_nodes.is_empty() || ast.rodata_alignment <= 1 {
+    if ast.rodata_alignment <= 1
+        || !ast
+            .rodata_nodes
+            .iter()
+            .any(|node| matches!(node, ASTNode::ROData { .. }))
+    {
         return 0;
     }
     let program_headers = if program_is_static { 0 } else { 3 };
@@ -278,8 +283,11 @@ fn align_v0_rodata(ast: &mut AST, program_is_static: bool) -> u64 {
         return 0;
     }
     for node in &mut ast.rodata_nodes {
-        if let ASTNode::ROData { offset, .. } = node {
-            *offset += padding;
+        match node {
+            ASTNode::ROData { offset, .. } | ASTNode::Label { offset, .. } => {
+                *offset += padding;
+            }
+            _ => {}
         }
     }
     for relocation in &mut ast.rodata_relocations {
@@ -669,8 +677,15 @@ fn label_offset_map(ast: &AST) -> (LabelOffsetMap, Vec<NumericLabel>) {
     }
 
     for node in &ast.rodata_nodes {
-        if let ASTNode::ROData { rodata, offset } = node {
-            label_offset_map.insert(rodata.name.clone(), *offset + ast.text_size);
+        match node {
+            ASTNode::ROData { rodata, offset } => {
+                label_offset_map.insert(rodata.name.clone(), *offset + ast.text_size);
+            }
+            // Bare labels, such as end labels with no data of their own.
+            ASTNode::Label { label, offset } => {
+                label_offset_map.insert(label.name.clone(), *offset + ast.text_size);
+            }
+            _ => {}
         }
     }
 

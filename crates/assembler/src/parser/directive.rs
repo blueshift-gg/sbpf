@@ -78,6 +78,9 @@ pub fn process_directive_inner(pair: Pair<Rule>, ctx: &mut ParseContext) {
                 }
             }
             Rule::directive_section => {
+                // A section switch ends a bare label's chance to name the
+                // next data directive; the label stays at its own offset.
+                ctx.pending_rodata_label = None;
                 let section_name = inner.as_str().trim_start_matches('.');
                 match section_name {
                     "text" => ctx.rodata_phase = false,
@@ -102,9 +105,17 @@ pub fn process_directive_inner(pair: Pair<Rule>, ctx: &mut ParseContext) {
             | Rule::directive_int
             | Rule::directive_long
             | Rule::directive_quad => {
-                if ctx.rodata_phase
-                    && let Some((label_name, label_span)) = ctx.pending_rodata_label.take()
-                {
+                // Only attach a pending label at its own offset. If other
+                // data has been laid out since, the label is an end label
+                // for that earlier data and must not move to this line.
+                let pending = if ctx.rodata_phase {
+                    ctx.pending_rodata_label
+                        .take()
+                        .filter(|(_, _, offset)| *offset == ctx.rodata_offset)
+                } else {
+                    None
+                };
+                if let Some((label_name, label_span, _)) = pending {
                     match process_rodata_directive(
                         label_name,
                         label_span,
@@ -114,6 +125,11 @@ pub fn process_directive_inner(pair: Pair<Rule>, ctx: &mut ParseContext) {
                     ) {
                         Ok(rodata) => {
                             let size = rodata.get_size();
+                            // The data node now carries the label's name.
+                            ctx.ast.rodata_nodes.retain(|node| {
+                                !matches!(node, ASTNode::Label { label, .. }
+                                    if label.name == rodata.name)
+                            });
                             ctx.ast.rodata_nodes.push(ASTNode::ROData {
                                 rodata,
                                 offset: ctx.rodata_offset,

@@ -51,7 +51,9 @@ pub(crate) struct ParseContext<'a> {
     pub rodata_offset: u64,
     pub missing_text_directive: bool,
     /// A rodata label on its own line, waiting for the next data directive.
-    pub pending_rodata_label: Option<(String, std::ops::Range<usize>)>,
+    /// It only names that directive if it is still at the label's offset;
+    /// the label itself is already recorded in `ast.rodata_nodes`.
+    pub pending_rodata_label: Option<(String, std::ops::Range<usize>, u64)>,
 }
 
 /// BPF_X flag: Converts immediate variant opcodes to register variant opcodes
@@ -576,9 +578,19 @@ fn process_label(pair: Pair<Rule>, ctx: &mut ParseContext) {
                     });
                 }
             } else {
-                // Bare rodata label (no directive on same line) — store it
-                // so the next data directive can pick it up.
-                ctx.pending_rodata_label = Some((label_name, label_span));
+                // Bare rodata label (no directive on same line). Record it
+                // at the current offset so references resolve even if no
+                // data directive follows, as with an end label. The next
+                // data directive at this offset can still pick it up and
+                // replace this node with the data it names.
+                ctx.ast.rodata_nodes.push(ASTNode::Label {
+                    label: Label {
+                        name: label_name.clone(),
+                        span: label_span.clone(),
+                    },
+                    offset: ctx.rodata_offset,
+                });
+                ctx.pending_rodata_label = Some((label_name, label_span, ctx.rodata_offset));
             }
         } else {
             // Record label offset for expression evaluation
